@@ -2604,6 +2604,10 @@ input[type="radio"]:checked { border: 6px double var(--text-subtle-color); }
 	word-break: break-all;
 }
 
+.log-entry:first-child {
+	border-top: 1px solid var(--border-color);
+}
+
 .log-time {
 	flex-shrink: 0;
 	color: var(--text-faint-color);

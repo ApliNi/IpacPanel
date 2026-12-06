@@ -100,7 +100,7 @@ mainModalOverlay.insertAdjacentHTML('beforeend', /*html*/`
 							<span>PUBLIC DASHBOARD</span>
 						</label>
 						<div class="file-action-static instance-advanced-note">
-							允许未登录用户以普通用户权限访问仪表板
+							允许未登录访问仪表板
 						</div>
 					</div>
 					<div class="field-group">

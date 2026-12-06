@@ -461,15 +461,7 @@ const preloadMonaco = () => {
     return editorState.monacoPreloadPromise;
 };
 
-const resolveModelLanguage = (pathOrName) => {
-	const raw = String(pathOrName || '').trim().toLowerCase();
-	if (raw.endsWith('.toml')) {
-		return 'toml';
-	}
-	return undefined;
-};
-
-const createFileLikeUri = (monaco, pathOrName) => {
+const createFileLikeUri = (monaco, pathOrName, variant) => {
 	const raw = String(pathOrName || 'file').trim();
 	const normalized = raw.replace(/\\/g, '/').replace(/^\/+/, '');
 	const safePath = normalized
@@ -477,7 +469,8 @@ const createFileLikeUri = (monaco, pathOrName) => {
 		.filter(Boolean)
 		.map((seg) => encodeURIComponent(seg))
 		.join('/');
-	return monaco.Uri.parse(`file:///${safePath || 'file'}`);
+	const query = variant ? `?${encodeURIComponent(variant)}` : '';
+	return monaco.Uri.parse(`file:///${safePath || 'file'}${query}`);
 };
 
 
@@ -798,8 +791,8 @@ const applyFileEditorViewMode = async (mode) => {
 
     if (nextMode === 'diff') {
         if (!editorState.monacoOriginalModel) {
-            const uri = createFileLikeUri(monaco, `${editorState.editingFilePath || 'file'}.__original__`);
-            editorState.monacoOriginalModel = monaco.editor.createModel(editorState.originalFileContent || '', resolveModelLanguage(editorState.editingFilePath), uri);
+            const uri = createFileLikeUri(monaco, editorState.editingFilePath || 'file', 'original');
+            editorState.monacoOriginalModel = monaco.editor.createModel(editorState.originalFileContent || '', undefined, uri);
         }
 
         try {
@@ -964,7 +957,7 @@ const openFileEditorModal = (file) => {
             disposeMonacoEditor();
             const uri = createFileLikeUri(monaco, filePath || fileName);
             const initialText = editorState.pendingInitialContent != null ? editorState.pendingInitialContent : fileContent;
-            editorState.monacoModel = monaco.editor.createModel(initialText, resolveModelLanguage(filePath || fileName), uri);
+            editorState.monacoModel = monaco.editor.createModel(initialText, undefined, uri);
             syncFileEditorBaselineFromModel();
             editorState.monacoEditor = monaco.editor.create(dom.fileEditorMonaco, {
                 model: editorState.monacoModel,
