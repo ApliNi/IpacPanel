@@ -13,7 +13,7 @@ require (
 
 require (
 	github.com/go-co-op/gocron/v2 v2.22.0
-	github.com/klauspost/compress v1.18.7
+	github.com/klauspost/compress v1.20.2
 	github.com/shirou/gopsutil/v4 v4.26.4
 	golang.org/x/sys v0.45.0
 	golang.org/x/text v0.37.0
