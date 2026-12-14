@@ -178,18 +178,20 @@ mainModalOverlay.insertAdjacentHTML('beforeend', /*html*/`
 							<input id="panelSettingsPowEnabled" type="checkbox" autocomplete="off">
 							<span>ENABLED POW</span>
 						</label>
+						<div class="file-action-static instance-advanced-note">
+							服务端使用陷门模幂验证, 常数内存, 无全局限速
+						</div>
 					</div>
 					<div class="field-group">
-						<span>TASK COUNT</span>
-						<input id="panelSettingsPowTaskCount" type="number" min="1" max="128" step="1" autocomplete="off" placeholder=" 24">
-					</div>
-					<div class="field-group">
-						<span>DIFFICULTY</span>
-						<input id="panelSettingsPowDifficulty" type="number" min="1" max="5" step="1" autocomplete="off" placeholder=" 3">
+						<span>STEPS</span>
+						<input id="panelSettingsPowSteps" type="number" min="100000" max="5000000" step="10000" autocomplete="off" placeholder=" 1250000">
+						<div class="file-action-static instance-advanced-note">
+							客户端顺序平方次数, 默认约 1.6 秒; 过低会削弱防护
+						</div>
 					</div>
 					<div class="field-group">
 						<span>TIMESTAMP MAX SKEW</span>
-						<input id="panelSettingsPowTimestampMaxSkew" type="number" min="1" max="3600" step="1" autocomplete="off" placeholder=" 90 s">
+						<input id="panelSettingsPowTimestampMaxSkew" type="number" min="10" max="300" step="1" autocomplete="off" placeholder=" 60 s">
 						<div class="file-action-static instance-advanced-note">
 							设置过小可能导致无法登录
 						</div>
@@ -406,8 +408,7 @@ const dom = {
 	webStatus: document.getElementById('panelSettingsWebStatus'),
 	webSave: document.getElementById('panelSettingsWebSave'),
 	powEnabled: document.getElementById('panelSettingsPowEnabled'),
-	powTaskCount: document.getElementById('panelSettingsPowTaskCount'),
-	powDifficulty: document.getElementById('panelSettingsPowDifficulty'),
+	powSteps: document.getElementById('panelSettingsPowSteps'),
 	powTimestampMaxSkew: document.getElementById('panelSettingsPowTimestampMaxSkew'),
 	powCancel: document.getElementById('panelSettingsPowCancel'),
 	powStatus: document.getElementById('panelSettingsPowStatus'),
@@ -470,9 +471,8 @@ const settingsState = {
 	metricsSqliteCompactAfterDay: 2,
 	metricsDeviceFilter: [],
 	powEnabled: true,
-	powTaskCount: 24,
-	powDifficulty: 3,
-	powTimestampMaxSkew: 90,
+	powSteps: 1250000,
+	powTimestampMaxSkew: 60,
 	debug: false,
 };
 
@@ -487,9 +487,12 @@ const MAX_HISTORY_SIZE = 65536;
 const MAX_INTERVAL_MS = 86400000;
 const MAX_METRICS_MEMORY_MIN = 10080;
 const MAX_METRICS_SQLITE_DAY = 36500;
-const MAX_POW_TASK_COUNT = 128;
-const MAX_POW_DIFFICULTY = 5;
-const MAX_POW_TIMESTAMP_SKEW = 3600;
+const DEFAULT_POW_STEPS = 1250000;
+const MIN_POW_STEPS = 100000;
+const MAX_POW_STEPS = 5000000;
+const DEFAULT_POW_TIMESTAMP_SKEW = 60;
+const MIN_POW_TIMESTAMP_SKEW = 10;
+const MAX_POW_TIMESTAMP_SKEW = 300;
 
 const normalizeWebTitle = (value) => {
 	const title = String(value || '').trim();
@@ -658,8 +661,7 @@ const clearSettingsFormForLoad = () => {
 		dom.metricsSqliteMaxDay,
 		dom.metricsSqliteCompactAfterDay,
 		dom.metricsDeviceFilter,
-		dom.powTaskCount,
-		dom.powDifficulty,
+		dom.powSteps,
 		dom.powTimestampMaxSkew,
 	].forEach((input) => {
 		if (input) input.value = '';
@@ -765,8 +767,7 @@ const buildRuntimeSettingsSnapshot = () => ({
 	},
 	pow: {
 		enabled: settingsState.powEnabled,
-		taskCount: settingsState.powTaskCount,
-		difficulty: settingsState.powDifficulty,
+		steps: settingsState.powSteps,
 		timestampMaxSkew: settingsState.powTimestampMaxSkew,
 	},
 	debug: settingsState.debug,
@@ -807,9 +808,8 @@ const renderSettings = (data = {}, options = {}) => {
 	settingsState.metricsDeviceFilter = normalizeMetricsDeviceFilter(metrics.device_filter);
 	const pow = data.pow || {};
 	settingsState.powEnabled = !!pow.enabled;
-	settingsState.powTaskCount = clampInteger(pow.task_count, 24, 1, MAX_POW_TASK_COUNT);
-	settingsState.powDifficulty = clampInteger(pow.difficulty, 3, 1, MAX_POW_DIFFICULTY);
-	settingsState.powTimestampMaxSkew = clampInteger(pow.timestamp_max_skew, 90, 1, MAX_POW_TIMESTAMP_SKEW);
+	settingsState.powSteps = clampInteger(pow.steps, DEFAULT_POW_STEPS, MIN_POW_STEPS, MAX_POW_STEPS);
+	settingsState.powTimestampMaxSkew = clampInteger(pow.timestamp_max_skew, DEFAULT_POW_TIMESTAMP_SKEW, MIN_POW_TIMESTAMP_SKEW, MAX_POW_TIMESTAMP_SKEW);
 	settingsState.debug = !!data.debug;
 	if (dom.webTitle) {
 		dom.webTitle.value = settingsState.webTitle;
@@ -835,8 +835,7 @@ const renderSettings = (data = {}, options = {}) => {
 	if (dom.metricsDeviceFilter) dom.metricsDeviceFilter.value = settingsState.metricsDeviceFilter.join('\n');
 	syncMetricsStorageModeFields();
 	if (dom.powEnabled) dom.powEnabled.checked = settingsState.powEnabled;
-	if (dom.powTaskCount) dom.powTaskCount.value = String(settingsState.powTaskCount);
-	if (dom.powDifficulty) dom.powDifficulty.value = String(settingsState.powDifficulty);
+	if (dom.powSteps) dom.powSteps.value = String(settingsState.powSteps);
 	if (dom.powTimestampMaxSkew) dom.powTimestampMaxSkew.value = String(settingsState.powTimestampMaxSkew);
 	if (dom.debugEnabled) {
 		dom.debugEnabled.checked = settingsState.debug;
@@ -891,9 +890,8 @@ const buildConfigSettingsPayload = () => {
 	const sqliteMaxDay = readClampedInteger(dom.metricsSqliteMaxDay, 7, 0, MAX_METRICS_SQLITE_DAY);
 	const sqliteCompactAfterDay = readClampedInteger(dom.metricsSqliteCompactAfterDay, 2, 0, MAX_METRICS_SQLITE_DAY);
 	const deviceFilter = normalizeMetricsDeviceFilter(normalizeMetricsDeviceFilterInput());
-	const taskCount = readClampedInteger(dom.powTaskCount, 24, 1, MAX_POW_TASK_COUNT);
-	const difficulty = readClampedInteger(dom.powDifficulty, 3, 1, MAX_POW_DIFFICULTY);
-	const timestampMaxSkew = readClampedInteger(dom.powTimestampMaxSkew, 90, 1, MAX_POW_TIMESTAMP_SKEW);
+	const steps = readClampedInteger(dom.powSteps, DEFAULT_POW_STEPS, MIN_POW_STEPS, MAX_POW_STEPS);
+	const timestampMaxSkew = readClampedInteger(dom.powTimestampMaxSkew, DEFAULT_POW_TIMESTAMP_SKEW, MIN_POW_TIMESTAMP_SKEW, MAX_POW_TIMESTAMP_SKEW);
 	return {
 		ok: true,
 		payload: {
@@ -923,8 +921,7 @@ const buildConfigSettingsPayload = () => {
 			},
 			pow: {
 				enabled: dom.powEnabled.checked,
-				task_count: taskCount,
-				difficulty,
+				steps,
 				timestamp_max_skew: timestampMaxSkew,
 			},
 		},

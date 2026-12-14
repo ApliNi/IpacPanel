@@ -82,7 +82,7 @@ func TestMigrateConfig(t *testing.T) {
 		DataVersion:              1,
 		InstanceUpdateStagingDir: "./!InstanceUpdate/",
 	}
-	migrated := migrateConfig(oldCfg)
+	migrated := migrateConfig(oldCfg, nil)
 	if migrated.DataVersion != version.ControllerDataVersion {
 		t.Errorf("expected DataVersion %d, got %d", version.ControllerDataVersion, migrated.DataVersion)
 	}
@@ -118,7 +118,7 @@ listen: 127.0.0.1:25555
 instance_update_staging_dir: MyUpdate
 instance_update_auto_create: true
 `)
-	cfg, err := unmarshalPersistedConfig(yamlData)
+	cfg, _, err := unmarshalPersistedConfig(yamlData)
 	if err != nil {
 		t.Fatalf("unmarshalPersistedConfig failed: %v", err)
 	}

@@ -20,31 +20,27 @@ func loginFailureDelay() {
 	ms := 20 + rand.IntN(81) // [20, 100]
 	time.Sleep(time.Duration(ms) * time.Millisecond)
 }
+
 const dummyBcryptHash = "$2a$10$7EqJtq98hPqEX7fNZaFWoOhi5wJkR.u44G25m/xL60/1G/o.K.XWy"
 
 type loginRequest struct {
-	User         string    `json:"user"`
-	Pass         string    `json:"pass"`
-	PowTimestamp *int64    `json:"pow_timestamp"`
-	PowNonces    *[]uint64 `json:"pow_nonces"`
+	User string               `json:"user"`
+	Pass string               `json:"pass"`
+	Pow  *authz.LoginPowProof `json:"pow"`
 }
 
 func HandleApiAuthPow(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	challenge := authz.GetLoginPowChallenge()
 	if challenge == nil {
 		web.WriteOK(w, map[string]any{"enabled": false})
 		return
 	}
-	web.WriteOK(w, map[string]any{
-		"enabled":   true,
-		"salt":      challenge.Salt,
-		"timestamp": challenge.Timestamp,
-		"k":         challenge.K,
-		"d":         challenge.D,
-	})
+	web.WriteOK(w, challenge)
 }
 
 func HandleApiAuthLogin(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	var req loginRequest
 	if !web.DecodeJSONBody(w, r, &req) {
 		return
@@ -66,32 +62,15 @@ func HandleApiAuthLogin(w http.ResponseWriter, r *http.Request) {
 		web.WriteAPIError(w, http.StatusBadRequest, msg.UsernameOrPasswordRequired, nil)
 		return
 	}
-	if cfg.IsPowEnabled() {
-		if req.PowTimestamp == nil || *req.PowTimestamp <= 0 || req.PowNonces == nil {
-			loginFailureDelay()
-			web.WriteAPIError(w, http.StatusBadRequest, msg.PoWParamsInvalid, nil)
-			return
-		}
-	}
-	var powTimestamp int64
-	var powNonces []uint64
-	if req.PowTimestamp != nil {
-		powTimestamp = *req.PowTimestamp
-	}
-	if req.PowNonces != nil {
-		powNonces = *req.PowNonces
-	}
-	if err := authz.ValidateLoginPow(username, password, powTimestamp, powNonces); err != nil {
+	if err := authz.ValidateLoginPow(r.Context(), username, password, req.Pow); err != nil {
 		loginFailureDelay()
 		switch err.Error() {
 		case msg.PoWTimestampExpired:
 			web.WriteAPIError(w, http.StatusBadRequest, msg.PoWTimestampExpired, err)
-		case msg.PoWParamsInvalid:
-			web.WriteAPIError(w, http.StatusBadRequest, msg.PoWParamsInvalid, err)
 		case msg.PoWVerificationFailed:
 			web.WriteAPIError(w, http.StatusBadRequest, msg.PoWVerificationFailed, err)
 		default:
-			web.WriteAPIError(w, http.StatusBadRequest, msg.PoWVerificationFailed, err)
+			web.WriteAPIError(w, http.StatusBadRequest, msg.PoWParamsInvalid, err)
 		}
 		return
 	}
@@ -131,6 +110,7 @@ func HandleApiAuthLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func HandleApiAuthLogout(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	authedUser, ok := authz.DefaultRuntime.CurrentAuthUser(r)
 	if !ok {
 		web.WriteUnauthorized(w)
@@ -147,6 +127,7 @@ func HandleApiAuthLogout(w http.ResponseWriter, r *http.Request) {
 }
 
 func HandleApiAuthReset(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	authedUser, ok := authz.DefaultRuntime.CurrentAuthUser(r)
 	if !ok {
 		web.WriteUnauthorized(w)

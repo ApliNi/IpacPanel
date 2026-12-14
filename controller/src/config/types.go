@@ -251,16 +251,14 @@ func (c *MetricsConfig) UnmarshalYAML(value *yaml.Node) error {
 
 type PowConfig struct {
 	Enabled          bool `yaml:"enabled"`
-	TaskCount        int  `yaml:"task_count"`
-	Difficulty       int  `yaml:"difficulty"`
+	Steps            int  `yaml:"steps"`
 	TimestampMaxSkew int  `yaml:"timestamp_max_skew"`
 }
 
 func (c *PowConfig) UnmarshalYAML(value *yaml.Node) error {
 	type rawPowConfig struct {
 		Enabled          *bool `yaml:"enabled"`
-		TaskCount        *int  `yaml:"task_count"`
-		Difficulty       *int  `yaml:"difficulty"`
+		Steps            *int  `yaml:"steps"`
 		TimestampMaxSkew *int  `yaml:"timestamp_max_skew"`
 	}
 	var decoded rawPowConfig
@@ -270,18 +268,14 @@ func (c *PowConfig) UnmarshalYAML(value *yaml.Node) error {
 
 	result := PowConfig{
 		Enabled:          defaultConfig.Pow.Enabled,
-		TaskCount:        defaultConfig.Pow.TaskCount,
-		Difficulty:       defaultConfig.Pow.Difficulty,
+		Steps:            defaultConfig.Pow.Steps,
 		TimestampMaxSkew: defaultConfig.Pow.TimestampMaxSkew,
 	}
 	if decoded.Enabled != nil {
 		result.Enabled = *decoded.Enabled
 	}
-	if decoded.TaskCount != nil {
-		result.TaskCount = *decoded.TaskCount
-	}
-	if decoded.Difficulty != nil {
-		result.Difficulty = *decoded.Difficulty
+	if decoded.Steps != nil {
+		result.Steps = *decoded.Steps
 	}
 	if decoded.TimestampMaxSkew != nil {
 		result.TimestampMaxSkew = *decoded.TimestampMaxSkew

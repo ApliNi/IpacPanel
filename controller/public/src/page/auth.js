@@ -23,15 +23,16 @@ const normalizeUser = (value) => {
 	return user;
 };
 
+const powErrorMessages = {
+	INVALID_POW_SALT: 'PoW 盐值无效',
+	INVALID_POW_MODULUS: 'PoW 模数无效',
+	INVALID_POW_PARAMS: 'PoW 参数无效',
+	POW_COMPUTE_FAILED: 'PoW 计算失败',
+};
+
 const mapPowErrorMessage = (error) => {
 	const code = error?.code || error?.message || '';
-	if (code === 'INVALID_POW_SALT') {
-		return 'PoW 盐值无效';
-	}
-	if (code === 'INVALID_POW_PARAMS') {
-		return 'PoW 参数无效';
-	}
-	return 'PoW 计算失败';
+	return powErrorMessages[code] || 'PoW 计算失败';
 };
 
 const resetPowWorker = () => {
@@ -41,7 +42,7 @@ const resetPowWorker = () => {
 	activePowWorker = null;
 };
 
-const computeLoginPow = async (user, pass, pow, seq) => {
+const computeLoginPow = async (user, pass, pow, seq, onProgress) => {
 	resetPowWorker();
 	const worker = new Worker(new URL('./authPow.worker.js', import.meta.url), { type: 'module' });
 	activePowWorker = worker;
@@ -65,13 +66,13 @@ const computeLoginPow = async (user, pass, pow, seq) => {
 				finish(reject, new Error('PoW 计算被取代'));
 				return;
 			}
-			const { type, result, code, current, total } = event?.data || {};
+			const { type, result, code, percent } = event?.data || {};
 			if (type === 'progress') {
-				setLoading(true, total > 0 ? `CALCULATING ${current}/${total}` : 'CALCULATING POW...');
+				onProgress?.(percent);
 				return;
 			}
 			if (type === 'result') {
-				finish(resolve, result || { timestamp: 0, nonces: [] });
+				finish(resolve, result || { hash: '' });
 				return;
 			}
 			if (type === 'error') {
@@ -193,11 +194,14 @@ const submit = async () => {
 		return;
 	}
 
-	let proof = { timestamp: 0, nonces: [] };
+	let proof = null;
 	if (pow.enabled) {
 		setLoading(true, 'CALCULATING POW...');
+		let result = null;
 		try {
-			proof = await computeLoginPow(user, pass, pow, seq);
+			result = await computeLoginPow(user, pass, pow, seq, (percent) => {
+				setLoading(true, `CALCULATING POW ${percent}%`);
+			});
 		} catch (e) {
 			if (seq !== submitSeq) {
 				return;
@@ -206,10 +210,23 @@ const submit = async () => {
 			setLoading(false);
 			return;
 		}
+		proof = {
+			salt: pow.salt,
+			timestamp: pow.timestamp,
+			steps: pow.steps,
+			modulus: pow.modulus,
+			signature: pow.signature,
+			hash: String(result?.hash || ''),
+		};
+		if (!proof.hash) {
+			setError('PoW 计算失败');
+			setLoading(false);
+			return;
+		}
 	}
 
 	setLoading(true, 'VERIFYING LOGIN...');
-	const res = await login(user, pass, proof.timestamp, proof.nonces);
+	const res = await login(user, pass, proof);
 	if (seq !== submitSeq) {
 		return;
 	}

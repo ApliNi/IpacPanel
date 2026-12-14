@@ -2,8 +2,8 @@ package config
 
 import (
 	"IpacPanel/controller/src/atomic/file"
-	"IpacPanel/daemon/terminal"
 	"IpacPanel/controller/src/msg"
+	"IpacPanel/daemon/terminal"
 	"IpacPanel/daemon/version"
 	"bytes"
 	"errors"
@@ -49,44 +49,46 @@ var (
 var InitializeInstanceRegistryHook func([]Instance)
 
 const (
-	maxGroupNameLen       = 32
-	maxInstanceNameLen    = 32
-	maxUserNameLen        = 32
-	MaxUserPasswordLen    = 4096
-	MaxUserScopeItems     = 4096
-	maxPathLen            = 4096
-	maxCommandLen         = 4096
-	maxStopCommandLen     = 4096
-	maxCleanupCommandLen  = 4096
-	maxAccessLinksTextLen = 2048
-	maxNotesLen           = 4096
-	maxTrustedProxyIPs    = 512
-	maxTrustedProxyIPLen  = 128
-	maxTaskTimezoneLen    = 128
-	maxTasksPerInstance   = 512
-	minAutoIntervalMS     = 0
-	maxAutoIntervalMS     = 86400000
-	minHistorySizeKB      = MinHistorySizeKB
-	maxHistorySizeKB      = 65536
-	minMetricsMemoryMin   = 1
-	maxMetricsMemoryMin   = 10080
-	minMetricsSQLiteDay   = 0
-	maxMetricsSQLiteDay   = 36500
-	maxDeviceFilterItems  = 512
-	maxDeviceFilterLen    = 128
-	minPowTaskCount       = 1
-	maxPowTaskCount       = 128
-	minPowDifficulty      = 1
-	maxPowDifficulty      = 5
-	minPowTimestampSkew   = 1
-	maxPowTimestampSkew   = 3600
-	minStartPriority      = -99999999
-	maxStartPriority      = 99999999
-	minRestartIntervalMS  = 0
-	maxRestartIntervalMS  = 86400000
-	maxTaskExprLen        = 128
-	maxTaskCommandLen     = 4096
-	maxWebTitleLen        = maxInstanceNameLen
+	maxGroupNameLen                 = 32
+	maxInstanceNameLen              = 32
+	maxUserNameLen                  = 32
+	MaxUserPasswordLen              = 4096
+	MaxUserScopeItems               = 4096
+	maxPathLen                      = 4096
+	maxCommandLen                   = 4096
+	maxStopCommandLen               = 4096
+	maxCleanupCommandLen            = 4096
+	maxAccessLinksTextLen           = 2048
+	maxNotesLen                     = 4096
+	maxTrustedProxyIPs              = 512
+	maxTrustedProxyIPLen            = 128
+	maxTaskTimezoneLen              = 128
+	maxTasksPerInstance             = 512
+	minAutoIntervalMS               = 0
+	maxAutoIntervalMS               = 86400000
+	minHistorySizeKB                = MinHistorySizeKB
+	maxHistorySizeKB                = 65536
+	minMetricsMemoryMin             = 1
+	maxMetricsMemoryMin             = 10080
+	minMetricsSQLiteDay             = 0
+	maxMetricsSQLiteDay             = 36500
+	maxDeviceFilterItems            = 512
+	maxDeviceFilterLen              = 128
+	minPowSteps                     = 100000
+	maxPowSteps                     = 5000000
+	minPowTimestampSkew             = 10
+	maxPowTimestampSkew             = 300
+	legacyPowDefaultTaskCount       = 24
+	legacyPowDefaultDifficulty      = 3
+	legacyPowMaxTaskCount           = 128
+	legacyPowMaxDifficulty          = 5
+	minStartPriority                = -99999999
+	maxStartPriority                = 99999999
+	minRestartIntervalMS            = 0
+	maxRestartIntervalMS            = 86400000
+	maxTaskExprLen                  = 128
+	maxTaskCommandLen               = 4096
+	maxWebTitleLen                  = maxInstanceNameLen
 	defaultWebTitle                 = "IpacPanel"
 	defaultListenAddress            = "127.0.0.1:25555"
 	defaultPrivateKeyPath           = "./data/cert/key"
@@ -123,9 +125,8 @@ var defaultConfig = Config{
 	},
 	Pow: PowConfig{
 		Enabled:          true,
-		TaskCount:        24,
-		Difficulty:       3,
-		TimestampMaxSkew: 90,
+		Steps:            1250000,
+		TimestampMaxSkew: 60,
 	},
 	Debug: false,
 }
@@ -696,6 +697,14 @@ func NormalizeGroupNameForStorage(group string) string {
 	return g
 }
 
+// legacyPowConfig 读取 data_version < 3 的旧版 POW 配置字段, 仅用于迁移读取.
+// 旧版由 task_count 个任务组成, 每个任务需要找到 difficulty 位十六进制前缀匹配的 nonce.
+type legacyPowConfig struct {
+	TaskCount  *int `yaml:"task_count"`
+	Difficulty *int `yaml:"difficulty"`
+	Steps      *int `yaml:"steps"`
+}
+
 type persistedConfig struct {
 	DataVersion              int            `yaml:"data_version"`
 	WebTitle                 string         `yaml:"web_title"`
@@ -752,27 +761,28 @@ func marshalPersistedConfig(cfg Config) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-func unmarshalPersistedConfig(data []byte) (Config, error) {
+func unmarshalPersistedConfig(data []byte) (Config, *legacyPowConfig, error) {
 	var persisted persistedConfig
 	if err := yaml.Unmarshal(data, &persisted); err != nil {
-		return Config{}, err
+		return Config{}, nil, err
 	}
 	cfg := NewDefaultConfig()
 
 	var decoded struct {
-		DataVersion              *int       `yaml:"data_version"`
-		WebTitle                 *string    `yaml:"web_title"`
-		Listen                   *string    `yaml:"listen"`
-		HistorySize              *int       `yaml:"history_size"`
-		AutoStartInterval        *int       `yaml:"auto_start_interval"`
-		TaskTimezone             *string    `yaml:"task_timezone"`
-		InstanceUpdateStagingDir *string    `yaml:"instance_update_staging_dir"`
-		InstanceUpdateAutoCreate *bool      `yaml:"instance_update_auto_create"`
-		Web                      *WebConfig `yaml:"web"`
-		Debug                    *bool      `yaml:"debug"`
+		DataVersion              *int             `yaml:"data_version"`
+		Pow                      *legacyPowConfig `yaml:"pow"`
+		WebTitle                 *string          `yaml:"web_title"`
+		Listen                   *string          `yaml:"listen"`
+		HistorySize              *int             `yaml:"history_size"`
+		AutoStartInterval        *int             `yaml:"auto_start_interval"`
+		TaskTimezone             *string          `yaml:"task_timezone"`
+		InstanceUpdateStagingDir *string          `yaml:"instance_update_staging_dir"`
+		InstanceUpdateAutoCreate *bool            `yaml:"instance_update_auto_create"`
+		Web                      *WebConfig       `yaml:"web"`
+		Debug                    *bool            `yaml:"debug"`
 	}
 	if err := yaml.Unmarshal(data, &decoded); err != nil {
-		return Config{}, err
+		return Config{}, nil, err
 	}
 	if decoded.DataVersion != nil {
 		cfg.DataVersion = *decoded.DataVersion
@@ -816,7 +826,7 @@ func unmarshalPersistedConfig(data []byte) (Config, error) {
 	if decoded.Debug != nil {
 		cfg.Debug = *decoded.Debug
 	}
-	return cfg, nil
+	return cfg, decoded.Pow, nil
 }
 
 func writeConfigAtomic(path string, data []byte) error {
@@ -909,12 +919,54 @@ func migrateInstanceUpdateStagingDir(raw string) string {
 	return base
 }
 
-func migrateConfig(cfg Config) Config {
+func migrateConfig(cfg Config, legacyPow *legacyPowConfig) Config {
 	if cfg.DataVersion < version.ControllerDataVersion {
 		cfg.InstanceUpdateStagingDir = migrateInstanceUpdateStagingDir(cfg.InstanceUpdateStagingDir)
+		migrateLegacyPowConfig(&cfg.Pow, legacyPow)
 		cfg.DataVersion = version.ControllerDataVersion
 	}
 	return cfg
+}
+
+// legacyPowWork 返回旧版 POW 配置的等效计算量, 次数量级约等于所需的 SHA-256 次数.
+func legacyPowWork(taskCount int, difficulty int) int64 {
+	taskCount = clampInt(taskCount, 1, legacyPowMaxTaskCount)
+	difficulty = clampInt(difficulty, 1, legacyPowMaxDifficulty)
+	work := int64(1)
+	for range difficulty {
+		work *= 16
+	}
+	return work * int64(taskCount)
+}
+
+// migrateLegacyPowConfig 将旧版的 task_count/difficulty 折算为等价的 steps.
+// 两版算法不同, 无法精确换算, 因此以默认配置 (24 个任务 / difficulty 3 对应 1250000 步) 为锚点,
+// 按计算量等比缩放并夹紧到合法范围, 避免升级后管理员的 POW 强度设置被静默丢弃.
+// 旧版配置缺少单个字段时, 缺失项按旧版默认值补足.
+func migrateLegacyPowConfig(pow *PowConfig, legacy *legacyPowConfig) {
+	if pow == nil || legacy == nil || legacy.Steps != nil {
+		return
+	}
+	if legacy.TaskCount == nil && legacy.Difficulty == nil {
+		return
+	}
+	taskCount := legacyPowDefaultTaskCount
+	if legacy.TaskCount != nil {
+		taskCount = *legacy.TaskCount
+	}
+	difficulty := legacyPowDefaultDifficulty
+	if legacy.Difficulty != nil {
+		difficulty = *legacy.Difficulty
+	}
+	baseWork := legacyPowWork(legacyPowDefaultTaskCount, legacyPowDefaultDifficulty)
+	steps := int64(defaultConfig.Pow.Steps) * legacyPowWork(taskCount, difficulty) / baseWork
+	if steps < int64(minPowSteps) {
+		steps = int64(minPowSteps)
+	}
+	if steps > int64(maxPowSteps) {
+		steps = int64(maxPowSteps)
+	}
+	pow.Steps = int(steps)
 }
 
 func LoadConfig() error {
@@ -954,13 +1006,13 @@ func LoadConfig() error {
 		return nil
 	}
 
-	loadedCfg, err := unmarshalPersistedConfig(data)
+	loadedCfg, legacyPow, err := unmarshalPersistedConfig(data)
 	if err != nil {
 		return err
 	}
 	needsSave := false
 	if loadedCfg.DataVersion < version.ControllerDataVersion {
-		loadedCfg = migrateConfig(loadedCfg)
+		loadedCfg = migrateConfig(loadedCfg, legacyPow)
 		needsSave = true
 	}
 	CurrentConfig = loadedCfg
@@ -1203,9 +1255,8 @@ func normalizePowConfig(pow *PowConfig) {
 	if pow == nil {
 		return
 	}
-	pow.TaskCount = clampInt(normalizePowValue(pow.TaskCount, minPowTaskCount), minPowTaskCount, maxPowTaskCount)
-	pow.Difficulty = clampInt(normalizePowValue(pow.Difficulty, minPowDifficulty), minPowDifficulty, maxPowDifficulty)
-	pow.TimestampMaxSkew = clampInt(normalizePowValue(pow.TimestampMaxSkew, minPowTimestampSkew), minPowTimestampSkew, maxPowTimestampSkew)
+	pow.Steps = clampInt(normalizePowValue(pow.Steps, defaultConfig.Pow.Steps), minPowSteps, maxPowSteps)
+	pow.TimestampMaxSkew = clampInt(normalizePowValue(pow.TimestampMaxSkew, defaultConfig.Pow.TimestampMaxSkew), minPowTimestampSkew, maxPowTimestampSkew)
 }
 
 func NormalizePowConfig(pow PowConfig) PowConfig {
@@ -1214,11 +1265,8 @@ func NormalizePowConfig(pow PowConfig) PowConfig {
 }
 
 func ValidatePowConfig(pow PowConfig) error {
-	if pow.TaskCount < minPowTaskCount || pow.TaskCount > maxPowTaskCount {
-		return fmt.Errorf(msg.PowTaskCountInvalidFmt, minPowTaskCount, maxPowTaskCount)
-	}
-	if pow.Difficulty < minPowDifficulty || pow.Difficulty > maxPowDifficulty {
-		return fmt.Errorf(msg.PowDifficultyInvalidFmt, minPowDifficulty, maxPowDifficulty)
+	if pow.Steps < minPowSteps || pow.Steps > maxPowSteps {
+		return fmt.Errorf(msg.PowStepsInvalidFmt, minPowSteps, maxPowSteps)
 	}
 	if pow.TimestampMaxSkew < minPowTimestampSkew || pow.TimestampMaxSkew > maxPowTimestampSkew {
 		return fmt.Errorf(msg.PowTimestampMaxSkewInvalidFmt, minPowTimestampSkew, maxPowTimestampSkew)
@@ -1598,5 +1646,5 @@ func GetPowConfig() PowConfig {
 
 func IsPowEnabled() bool {
 	pow := GetPowConfig()
-	return pow.Enabled && pow.TaskCount > 0 && pow.Difficulty > 0 && pow.TimestampMaxSkew > 0
+	return pow.Enabled && pow.Steps > 0 && pow.TimestampMaxSkew > 0
 }

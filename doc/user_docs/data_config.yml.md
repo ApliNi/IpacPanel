@@ -8,7 +8,7 @@
 以下为默认配置内容和对应注释:
 ```yaml
 # 配置和数据版本号, 用于更新时迁移配置, 不要修改
-data_version: 2
+data_version: 3
 # 网页标题文本
 web_title: IpacPanel
 # 面板监听地址和端口
@@ -57,12 +57,11 @@ web:
 pow:
   # 启用 POW
   enabled: true
-  # 生成指定数量的计算任务
-  task_count: 24
-  # 每个计算任务的难度, 不推荐高于 5
-  difficulty: 3
-  # 要求在指定时间内完成所有计算, 单位秒
-  timestamp_max_skew: 90
+  # 客户端顺序平方次数, 范围 100000-5000000, 默认值在本机约 1.6 秒
+  # 服务端使用陷门快速验证, 耗时约数毫秒, 内存恒定
+  steps: 1250000
+  # 登录证明的时间戳有效窗口, 单位秒, 范围 10-300
+  timestamp_max_skew: 60
 # 面板调试模式, 启用可能影响性能
 debug: false
 

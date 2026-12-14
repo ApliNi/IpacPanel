@@ -15,8 +15,9 @@ export const getLoginPow = async () => {
 			enabled: data.enabled !== false,
 			salt: String(data.salt || '').trim(),
 			timestamp: Number(data.timestamp) || 0,
-			k: Number(data.k) || 0,
-			d: Number(data.d) || 0,
+			steps: Number(data.steps) || 0,
+			modulus: String(data.modulus || '').trim(),
+			signature: String(data.signature || '').trim(),
 		};
 	} catch (e) {
 		return { ok: false, message: e?.message || String(e) };
@@ -44,14 +45,18 @@ export const logout = async () => {
 	}, (e) => ({ ok: false, message: getErrorMessage(e) }));
 };
 
-export const login = async (user, pass, proofTimestamp, proofNonces) => {
+export const login = async (user, pass, proof) => {
 	try {
+		const body = { user, pass };
+		if (proof) {
+			body.pow = proof;
+		}
 		const res = await fetch('/api/auth/login', {
 			method: 'POST',
 			headers: {
 				'Content-Type': 'application/json'
 			},
-			body: JSON.stringify({ user, pass, pow_timestamp: proofTimestamp, pow_nonces: proofNonces })
+			body: JSON.stringify(body)
 		});
 		if (!res.ok) {
 			if (res.status === 401) {

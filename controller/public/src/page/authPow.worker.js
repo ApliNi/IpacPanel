@@ -1,4 +1,8 @@
 const powEncoder = new TextEncoder();
+const POW_PREFIX = 'ipac-pow-v3';
+const POW_SALT_BYTES = 16;
+const POW_MODULUS_BYTES = 256;
+const POW_HASH_HEX_LENGTH = 512;
 
 const sha256RoundConstants = [
 	0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -21,20 +25,38 @@ const normalizeUser = (value) => {
 	return user;
 };
 
-const toHex = (buffer) => Array.from(new Uint8Array(buffer)).map((x) => x.toString(16).padStart(2, '0')).join('');
+const createPowError = (code) => {
+	const error = new Error(code);
+	error.code = code;
+	return error;
+};
 
-const sha256FallbackHex = (text) => {
-	const bytes = powEncoder.encode(String(text));
+const hexToBytes = (hex, expectedLength) => {
+	const text = String(hex || '').trim().toLowerCase();
+	if (!text || text.length % 2 !== 0 || !/^[0-9a-f]+$/.test(text)) {
+		return null;
+	}
+	if (expectedLength && text.length !== expectedLength * 2) {
+		return null;
+	}
+	const bytes = new Uint8Array(text.length / 2);
+	for (let i = 0; i < bytes.length; i++) {
+		bytes[i] = Number.parseInt(text.slice(i * 2, i * 2 + 2), 16);
+	}
+	return bytes;
+};
+
+const bytesToHex = (bytes) => Array.from(bytes).map((value) => value.toString(16).padStart(2, '0')).join('');
+
+const sha256FallbackBytes = (bytes) => {
 	const bitLength = bytes.length * 8;
 	const paddedLength = Math.ceil((bytes.length + 9) / 64) * 64;
 	const padded = new Uint8Array(paddedLength);
 	padded.set(bytes);
 	padded[bytes.length] = 0x80;
 	const view = new DataView(padded.buffer);
-	const high = Math.floor(bitLength / 0x100000000);
-	const low = bitLength >>> 0;
-	view.setUint32(paddedLength - 8, high, false);
-	view.setUint32(paddedLength - 4, low, false);
+	view.setUint32(paddedLength - 8, Math.floor(bitLength / 0x100000000), false);
+	view.setUint32(paddedLength - 4, bitLength >>> 0, false);
 
 	let h0 = 0x6a09e667;
 	let h1 = 0xbb67ae85;
@@ -93,64 +115,100 @@ const sha256FallbackHex = (text) => {
 		h7 = (h7 + h) >>> 0;
 	}
 
-	return [h0, h1, h2, h3, h4, h5, h6, h7].map((value) => value.toString(16).padStart(8, '0')).join('');
+	const out = new Uint8Array(32);
+	const outView = new DataView(out.buffer);
+	[h0, h1, h2, h3, h4, h5, h6, h7].forEach((value, index) => {
+		outView.setUint32(index * 4, value, false);
+	});
+	return out;
 };
 
-const sha256Hex = async (text) => {
-	if (!globalThis.crypto?.subtle?.digest) {
-		return sha256FallbackHex(text);
+const sha256Bytes = async (bytes) => {
+	if (globalThis.crypto?.subtle?.digest) {
+		return new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
 	}
-	const hash = await crypto.subtle.digest('SHA-256', powEncoder.encode(String(text)));
-	return toHex(hash);
+	return sha256FallbackBytes(bytes);
 };
 
-const buildPowSeed = async (salt, user, pass, timestamp) => {
-	const powSalt = String(salt || '').trim();
-	if (!powSalt) {
-		const error = new Error('INVALID_POW_SALT');
-		error.code = 'INVALID_POW_SALT';
-		throw error;
+const encodeLengthPrefix = (bytes) => {
+	const header = new Uint8Array(4);
+	new DataView(header.buffer).setUint32(0, bytes.length, false);
+	return header;
+};
+
+const buildPowMessage = (timestamp, saltBytes, userBytes, passBytes) => {
+	const timestampBytes = new Uint8Array(8);
+	new DataView(timestampBytes.buffer).setBigUint64(0, BigInt(timestamp), false);
+	const parts = [
+		powEncoder.encode(POW_PREFIX),
+		timestampBytes,
+		encodeLengthPrefix(saltBytes),
+		saltBytes,
+		encodeLengthPrefix(userBytes),
+		userBytes,
+		encodeLengthPrefix(passBytes),
+		passBytes,
+	];
+	const total = parts.reduce((sum, part) => sum + part.length, 0);
+	const message = new Uint8Array(total);
+	let offset = 0;
+	for (const part of parts) {
+		message.set(part, offset);
+		offset += part.length;
 	}
-	return await sha256Hex(`${powSalt}\n${normalizeUser(user)}\n${pass}\n${timestamp}`);
+	return message;
 };
 
 const computeLoginPow = async (user, pass, pow) => {
-	const k = Number(pow?.k) || 0;
-	const d = Number(pow?.d) || 0;
-	const timestamp = Number(pow?.timestamp) || 0;
-	const salt = String(pow?.salt || '').trim();
-	if (!salt || k <= 0 || d <= 0 || timestamp <= 0) {
-		const error = new Error('INVALID_POW_PARAMS');
-		error.code = 'INVALID_POW_PARAMS';
-		throw error;
+	const saltHex = String(pow?.salt || '').trim();
+	const modulusHex = String(pow?.modulus || '').trim().toLowerCase();
+	const timestamp = Number(pow?.timestamp);
+	const steps = Number(pow?.steps);
+	if (!Number.isInteger(timestamp) || timestamp <= 0) {
+		throw createPowError('INVALID_POW_PARAMS');
+	}
+	if (!Number.isInteger(steps) || steps <= 0 || steps > 5000000) {
+		throw createPowError('INVALID_POW_PARAMS');
 	}
 
-	const seed = await buildPowSeed(salt, user, pass, timestamp);
-	const prefix = '4'.repeat(d);
-	const nonces = [];
-	let rounds = 0;
+	const saltBytes = hexToBytes(saltHex, POW_SALT_BYTES);
+	if (!saltBytes) {
+		throw createPowError('INVALID_POW_SALT');
+	}
+	const modulusBytes = hexToBytes(modulusHex, POW_MODULUS_BYTES);
+	if (!modulusBytes) {
+		throw createPowError('INVALID_POW_MODULUS');
+	}
+	const normalized = normalizeUser(user);
+	if (!normalized) {
+		throw createPowError('INVALID_POW_PARAMS');
+	}
 
-	for (let i = 0; i < k; i++) {
-		let nonce = 0;
-		while (true) {
-			const hex = await sha256Hex(`${seed}-${i}-${nonce}`);
-			if (hex.startsWith(prefix)) {
-				nonces.push(nonce);
-				self.postMessage({ type: 'progress', current: i + 1, total: k });
-				break;
-			}
-			nonce += 1;
-			rounds += 1;
-			if (rounds % 1000 === 0) {
-				self.postMessage({ type: 'progress', current: i + 1, total: k });
-			}
+	const message = buildPowMessage(
+		timestamp,
+		saltBytes,
+		powEncoder.encode(normalized),
+		powEncoder.encode(String(pass ?? '')),
+	);
+	const digest = await sha256Bytes(message);
+	const modulus = BigInt(`0x${bytesToHex(modulusBytes)}`);
+	if (modulus < 3n) {
+		throw createPowError('INVALID_POW_MODULUS');
+	}
+	let value = BigInt(`0x${bytesToHex(digest)}`) % modulus;
+	if (value < 2n) {
+		value += 2n;
+	}
+	const reportEvery = Math.max(1, Math.floor(steps / 100));
+	let nextReport = reportEvery;
+	for (let i = 1; i <= steps; i++) {
+		value = (value * value) % modulus;
+		if (i >= nextReport) {
+			nextReport += reportEvery;
+			self.postMessage({ type: 'progress', percent: Math.min(100, Math.round((i / steps) * 100)) });
 		}
 	}
-
-	return {
-		timestamp,
-		nonces,
-	};
+	return { hash: value.toString(16).padStart(POW_HASH_HEX_LENGTH, '0') };
 };
 
 self.onmessage = async (event) => {
@@ -164,7 +222,7 @@ self.onmessage = async (event) => {
 	} catch (error) {
 		self.postMessage({
 			type: 'error',
-			code: error?.code || error?.message || 'POW_COMPUTE_FAILED',
+			code: error?.code || 'POW_COMPUTE_FAILED',
 		});
 	}
 };

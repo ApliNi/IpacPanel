@@ -95,15 +95,13 @@ type settingsMetricsUpdateRequest struct {
 
 type settingsPowResponse struct {
 	Enabled          bool `json:"enabled"`
-	TaskCount        int  `json:"task_count"`
-	Difficulty       int  `json:"difficulty"`
+	Steps            int  `json:"steps"`
 	TimestampMaxSkew int  `json:"timestamp_max_skew"`
 }
 
 type settingsPowUpdateRequest struct {
 	Enabled          *bool `json:"enabled"`
-	TaskCount        *int  `json:"task_count"`
-	Difficulty       *int  `json:"difficulty"`
+	Steps            *int  `json:"steps"`
 	TimestampMaxSkew *int  `json:"timestamp_max_skew"`
 }
 
@@ -218,11 +216,8 @@ func HandleApiSettingsUpdate(w http.ResponseWriter, r *http.Request) {
 		if req.Pow.Enabled != nil {
 			savedCfg.Pow.Enabled = *req.Pow.Enabled
 		}
-		if req.Pow.TaskCount != nil {
-			savedCfg.Pow.TaskCount = *req.Pow.TaskCount
-		}
-		if req.Pow.Difficulty != nil {
-			savedCfg.Pow.Difficulty = *req.Pow.Difficulty
+		if req.Pow.Steps != nil {
+			savedCfg.Pow.Steps = *req.Pow.Steps
 		}
 		if req.Pow.TimestampMaxSkew != nil {
 			savedCfg.Pow.TimestampMaxSkew = *req.Pow.TimestampMaxSkew
@@ -230,7 +225,7 @@ func HandleApiSettingsUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	savedCfg.Pow = cfg.NormalizePowConfig(savedCfg.Pow)
 	if err := cfg.ValidatePowConfig(savedCfg.Pow); err != nil {
-		web.WriteAPIError(w, http.StatusBadRequest, msg.PoWParamsInvalid, err)
+		web.WriteAPIError(w, http.StatusBadRequest, err.Error(), err)
 		return
 	}
 	debug := savedCfg.Debug
@@ -368,8 +363,7 @@ func buildSettingsResponseFromConfig(savedCfg cfg.Config) settingsResponse {
 		Metrics:                  newSettingsMetricsResponse(metricsConfig),
 		Pow: settingsPowResponse{
 			Enabled:          pow.Enabled,
-			TaskCount:        pow.TaskCount,
-			Difficulty:       pow.Difficulty,
+			Steps:            pow.Steps,
 			TimestampMaxSkew: pow.TimestampMaxSkew,
 		},
 	}
