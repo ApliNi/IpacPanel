@@ -80,7 +80,8 @@ type settingsMetricsResponse struct {
 	SQLiteCompactAfterDay int      `json:"sqlite_compact_after_day"`
 	Enabled               bool     `json:"enabled"`
 	PublicDashboard       bool     `json:"public_dashboard"`
-	DeviceFilter          []string `json:"device_filter"`
+	DiskDeviceFilter      []string `json:"disk_device_filter"`
+	NetworkDeviceFilter   []string `json:"network_device_filter"`
 }
 
 type settingsMetricsUpdateRequest struct {
@@ -90,7 +91,8 @@ type settingsMetricsUpdateRequest struct {
 	SQLiteCompactAfterDay *int      `json:"sqlite_compact_after_day"`
 	Enabled               *bool     `json:"enabled"`
 	PublicDashboard       *bool     `json:"public_dashboard"`
-	DeviceFilter          *[]string `json:"device_filter"`
+	DiskDeviceFilter      *[]string `json:"disk_device_filter"`
+	NetworkDeviceFilter   *[]string `json:"network_device_filter"`
 }
 
 type settingsPowResponse struct {
@@ -199,8 +201,11 @@ func HandleApiSettingsUpdate(w http.ResponseWriter, r *http.Request) {
 		if req.Metrics.SQLiteCompactAfterDay != nil {
 			savedCfg.Metrics.SQLiteCompactAfterDay = *req.Metrics.SQLiteCompactAfterDay
 		}
-		if req.Metrics.DeviceFilter != nil {
-			savedCfg.Metrics.DeviceFilter = cfg.NormalizeDeviceFilter(*req.Metrics.DeviceFilter)
+		if req.Metrics.DiskDeviceFilter != nil {
+			savedCfg.Metrics.DiskDeviceFilter = cfg.NormalizeDeviceFilter(*req.Metrics.DiskDeviceFilter)
+		}
+		if req.Metrics.NetworkDeviceFilter != nil {
+			savedCfg.Metrics.NetworkDeviceFilter = cfg.NormalizeDeviceFilter(*req.Metrics.NetworkDeviceFilter)
 		}
 	}
 	savedCfg.Metrics = cfg.NormalizeMetricsConfig(savedCfg.Metrics)
@@ -387,7 +392,8 @@ func newDashboardMetricsConfig(metricsConfig cfg.MetricsConfig) metrics.Config {
 		SQLiteMaxDay:          metricsConfig.SQLiteMaxDay,
 		SQLiteCompactAfterDay: metricsConfig.SQLiteCompactAfterDay,
 		SQLitePath:            cfg.ResolveDataPath("dashboard") + string(os.PathSeparator),
-		DeviceFilter:          metricsConfig.DeviceFilter,
+		DiskDeviceFilter:      metricsConfig.DiskDeviceFilter,
+		NetworkDeviceFilter:   metricsConfig.NetworkDeviceFilter,
 	}
 }
 
@@ -399,6 +405,7 @@ func newSettingsMetricsResponse(metricsConfig cfg.MetricsConfig) settingsMetrics
 		SQLiteCompactAfterDay: metricsConfig.SQLiteCompactAfterDay,
 		Enabled:               metricsConfig.Enabled,
 		PublicDashboard:       metricsConfig.PublicDashboard,
-		DeviceFilter:          metricsConfig.DeviceFilter,
+		DiskDeviceFilter:      metricsConfig.DiskDeviceFilter,
+		NetworkDeviceFilter:   metricsConfig.NetworkDeviceFilter,
 	}
 }

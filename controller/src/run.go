@@ -279,7 +279,8 @@ func Run(embeddedPublicFS fs.FS, opts RunOptions) error {
 		SQLiteMaxDay:          metricsConfig.SQLiteMaxDay,
 		SQLiteCompactAfterDay: metricsConfig.SQLiteCompactAfterDay,
 		SQLitePath:            cfg.ResolveDataPath("dashboard") + string(os.PathSeparator),
-		DeviceFilter:          metricsConfig.DeviceFilter,
+		DiskDeviceFilter:      metricsConfig.DiskDeviceFilter,
+		NetworkDeviceFilter:   metricsConfig.NetworkDeviceFilter,
 	})
 	api.SetDashboardCollector(dashboardCollector)
 	defer dashboardCollector.Stop()

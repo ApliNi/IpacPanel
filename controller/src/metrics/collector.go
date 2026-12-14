@@ -37,7 +37,8 @@ type Config struct {
 	SQLiteMaxDay          int
 	SQLiteCompactAfterDay int
 	SQLitePath            string
-	DeviceFilter          []string
+	DiskDeviceFilter      []string
+	NetworkDeviceFilter   []string
 }
 
 type deviceRate struct {
@@ -172,7 +173,8 @@ type Collector struct {
 	sqliteCompactAfterDay int
 	sqlitePath            string
 	sqliteGeneration      uint64
-	deviceFilter          deviceFilter
+	diskFilter            deviceFilter
+	networkFilter         deviceFilter
 	nextSeq               int64
 	samples               []Sample
 	sqlitePending         []Sample
@@ -205,7 +207,8 @@ func NewCollector(config Config) *Collector {
 		sqliteMaxDay:          normalizeSQLiteMaxDay(config.SQLiteMaxDay),
 		sqliteCompactAfterDay: normalizeSQLiteCompactAfterDay(config.SQLiteCompactAfterDay),
 		sqlitePath:            normalizeSQLitePath(config.SQLitePath),
-		deviceFilter:          compileDeviceFilter(config.DeviceFilter),
+		diskFilter:            compileDeviceFilter(config.DiskDeviceFilter),
+		networkFilter:         compileDeviceFilter(config.NetworkDeviceFilter),
 		interfaces:            make(map[string]struct{}),
 		disks:                 make(map[string]struct{}),
 	}
@@ -228,7 +231,8 @@ func (c *Collector) ApplyConfig(config Config) {
 	c.sqliteMaxDay = sqliteMaxDay
 	c.sqliteCompactAfterDay = sqliteCompactAfterDay
 	c.sqlitePath = sqlitePath
-	c.deviceFilter = compileDeviceFilter(config.DeviceFilter)
+	c.diskFilter = compileDeviceFilter(config.DiskDeviceFilter)
+	c.networkFilter = compileDeviceFilter(config.NetworkDeviceFilter)
 	pathChanged := previousSQLitePath != sqlitePath || previousStorageMode != storageMode
 	c.sqliteGeneration++
 	sqliteGeneration := c.sqliteGeneration
@@ -342,10 +346,11 @@ func (c *Collector) Snapshot(minutes int, nic string, disk string, maxPoints int
 		disks = mergeSortedStrings(disks, storedDisks)
 	}
 	c.mu.Lock()
-	deviceFilter := c.deviceFilter
+	networkFilter := c.networkFilter
+	diskFilter := c.diskFilter
 	c.mu.Unlock()
-	interfaces = deviceFilter.filterSortedStrings(interfaces)
-	disks = deviceFilter.filterSortedStrings(disks)
+	interfaces = networkFilter.filterSortedStrings(interfaces)
+	disks = diskFilter.filterSortedStrings(disks)
 
 	var samples []Sample
 	if enabled && storageMode == storageModeSQLite {
@@ -401,10 +406,11 @@ func (c *Collector) Metadata() Metadata {
 		disks = mergeSortedStrings(disks, storedDisks)
 	}
 	c.mu.Lock()
-	deviceFilter := c.deviceFilter
+	networkFilter := c.networkFilter
+	diskFilter := c.diskFilter
 	c.mu.Unlock()
-	interfaces = deviceFilter.filterSortedStrings(interfaces)
-	disks = deviceFilter.filterSortedStrings(disks)
+	interfaces = networkFilter.filterSortedStrings(interfaces)
+	disks = diskFilter.filterSortedStrings(disks)
 	return Metadata{Enabled: enabled, MemoryMaxMin: retentionMinutes, Interfaces: interfaces, Disks: disks}
 }
 
@@ -475,7 +481,7 @@ func (c *Collector) collect() {
 		clear(c.interfaces)
 	}
 	for name, counter := range c.rawNetwork {
-		if c.deviceFilter.allows(name) {
+		if c.networkFilter.allows(name) {
 			c.filteredNetwork[name] = counter
 			c.interfaces[name] = struct{}{}
 		}
@@ -500,7 +506,7 @@ func (c *Collector) collect() {
 		clear(c.disks)
 	}
 	for name, counter := range c.rawDisk {
-		if c.deviceFilter.allows(name) {
+		if c.diskFilter.allows(name) {
 			c.filteredDisk[name] = counter
 			c.disks[name] = struct{}{}
 		}

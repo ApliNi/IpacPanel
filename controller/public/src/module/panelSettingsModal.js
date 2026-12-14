@@ -129,10 +129,17 @@ mainModalOverlay.insertAdjacentHTML('beforeend', /*html*/`
 						</div>
 					</div>
 					<div class="field-group">
-						<span>DEVICE FILTER</span>
-						<textarea id="panelSettingsMetricsDeviceFilter" rows="5" spellcheck="false" autocomplete="off"></textarea>
+						<span>DISK DEVICE FILTER</span>
+						<textarea id="panelSettingsMetricsDiskDeviceFilter" rows="5" spellcheck="false" autocomplete="off"></textarea>
 						<div class="file-action-static instance-advanced-note">
-							每行填写硬件名以包含设备, 使用 "!" 开头以排除设备
+							每行填写磁盘名以包含设备, 使用 "!" 开头以排除设备
+						</div>
+					</div>
+					<div class="field-group">
+						<span>NETWORK DEVICE FILTER</span>
+						<textarea id="panelSettingsMetricsNetworkDeviceFilter" rows="5" spellcheck="false" autocomplete="off"></textarea>
+						<div class="file-action-static instance-advanced-note">
+							每行填写网卡名以包含设备, 使用 "!" 开头以排除设备
 						</div>
 					</div>
 					<div class="modal-actions modal-actions-split">
@@ -400,7 +407,8 @@ const dom = {
 	metricsSqliteMaxDay: document.getElementById('panelSettingsMetricsSqliteMaxDay'),
 	metricsSqliteCompactAfterDay: document.getElementById('panelSettingsMetricsSqliteCompactAfterDay'),
 	metricsSqliteGroup: document.getElementById('panelSettingsMetricsSqliteGroup'),
-	metricsDeviceFilter: document.getElementById('panelSettingsMetricsDeviceFilter'),
+	metricsDiskDeviceFilter: document.getElementById('panelSettingsMetricsDiskDeviceFilter'),
+	metricsNetworkDeviceFilter: document.getElementById('panelSettingsMetricsNetworkDeviceFilter'),
 	metricsCancel: document.getElementById('panelSettingsMetricsCancel'),
 	metricsStatus: document.getElementById('panelSettingsMetricsStatus'),
 	metricsSave: document.getElementById('panelSettingsMetricsSave'),
@@ -469,7 +477,8 @@ const settingsState = {
 	metricsStorageMode: 'memory',
 	metricsSqliteMaxDay: 7,
 	metricsSqliteCompactAfterDay: 2,
-	metricsDeviceFilter: [],
+	metricsDiskDeviceFilter: [],
+	metricsNetworkDeviceFilter: [],
 	powEnabled: true,
 	powSteps: 1250000,
 	powTimestampMaxSkew: 60,
@@ -531,9 +540,11 @@ const normalizeMetricsStorageMode = (value) => {
 
 const normalizeMetricsDeviceFilter = (value) => InputValidation.normalizeDeviceFilter(value);
 
-const normalizeMetricsDeviceFilterInput = () => {
-	const value = normalizeMetricsDeviceFilter(dom.metricsDeviceFilter.value || '').join('\n');
-	dom.metricsDeviceFilter.value = value;
+const normalizeMetricsDeviceFilterInput = (input) => {
+	const value = normalizeMetricsDeviceFilter(input?.value || '').join('\n');
+	if (input) {
+		input.value = value;
+	}
 	return value;
 };
 
@@ -660,7 +671,8 @@ const clearSettingsFormForLoad = () => {
 		dom.metricsMemoryMaxMin,
 		dom.metricsSqliteMaxDay,
 		dom.metricsSqliteCompactAfterDay,
-		dom.metricsDeviceFilter,
+		dom.metricsDiskDeviceFilter,
+		dom.metricsNetworkDeviceFilter,
 		dom.powSteps,
 		dom.powTimestampMaxSkew,
 	].forEach((input) => {
@@ -763,7 +775,8 @@ const buildRuntimeSettingsSnapshot = () => ({
 		storageMode: settingsState.metricsStorageMode,
 		sqliteMaxDay: settingsState.metricsSqliteMaxDay,
 		sqliteCompactAfterDay: settingsState.metricsSqliteCompactAfterDay,
-		deviceFilter: [...settingsState.metricsDeviceFilter],
+		diskDeviceFilter: [...settingsState.metricsDiskDeviceFilter],
+		networkDeviceFilter: [...settingsState.metricsNetworkDeviceFilter],
 	},
 	pow: {
 		enabled: settingsState.powEnabled,
@@ -805,7 +818,8 @@ const renderSettings = (data = {}, options = {}) => {
 	settingsState.metricsStorageMode = normalizeMetricsStorageMode(metrics.storage_mode);
 	settingsState.metricsSqliteMaxDay = clampInteger(metrics.sqlite_max_day, 7, 0, MAX_METRICS_SQLITE_DAY);
 	settingsState.metricsSqliteCompactAfterDay = clampInteger(metrics.sqlite_compact_after_day, 2, 0, MAX_METRICS_SQLITE_DAY);
-	settingsState.metricsDeviceFilter = normalizeMetricsDeviceFilter(metrics.device_filter);
+	settingsState.metricsDiskDeviceFilter = normalizeMetricsDeviceFilter(metrics.disk_device_filter);
+	settingsState.metricsNetworkDeviceFilter = normalizeMetricsDeviceFilter(metrics.network_device_filter);
 	const pow = data.pow || {};
 	settingsState.powEnabled = !!pow.enabled;
 	settingsState.powSteps = clampInteger(pow.steps, DEFAULT_POW_STEPS, MIN_POW_STEPS, MAX_POW_STEPS);
@@ -832,7 +846,8 @@ const renderSettings = (data = {}, options = {}) => {
 	if (dom.metricsStorageMode) dom.metricsStorageMode.value = settingsState.metricsStorageMode;
 	if (dom.metricsSqliteMaxDay) dom.metricsSqliteMaxDay.value = String(settingsState.metricsSqliteMaxDay);
 	if (dom.metricsSqliteCompactAfterDay) dom.metricsSqliteCompactAfterDay.value = String(settingsState.metricsSqliteCompactAfterDay);
-	if (dom.metricsDeviceFilter) dom.metricsDeviceFilter.value = settingsState.metricsDeviceFilter.join('\n');
+	if (dom.metricsDiskDeviceFilter) dom.metricsDiskDeviceFilter.value = settingsState.metricsDiskDeviceFilter.join('\n');
+	if (dom.metricsNetworkDeviceFilter) dom.metricsNetworkDeviceFilter.value = settingsState.metricsNetworkDeviceFilter.join('\n');
 	syncMetricsStorageModeFields();
 	if (dom.powEnabled) dom.powEnabled.checked = settingsState.powEnabled;
 	if (dom.powSteps) dom.powSteps.value = String(settingsState.powSteps);
@@ -889,7 +904,8 @@ const buildConfigSettingsPayload = () => {
 	const memoryMaxMin = readClampedInteger(dom.metricsMemoryMaxMin, 30, 1, MAX_METRICS_MEMORY_MIN);
 	const sqliteMaxDay = readClampedInteger(dom.metricsSqliteMaxDay, 7, 0, MAX_METRICS_SQLITE_DAY);
 	const sqliteCompactAfterDay = readClampedInteger(dom.metricsSqliteCompactAfterDay, 2, 0, MAX_METRICS_SQLITE_DAY);
-	const deviceFilter = normalizeMetricsDeviceFilter(normalizeMetricsDeviceFilterInput());
+	const diskDeviceFilter = normalizeMetricsDeviceFilterInput(dom.metricsDiskDeviceFilter);
+	const networkDeviceFilter = normalizeMetricsDeviceFilterInput(dom.metricsNetworkDeviceFilter);
 	const steps = readClampedInteger(dom.powSteps, DEFAULT_POW_STEPS, MIN_POW_STEPS, MAX_POW_STEPS);
 	const timestampMaxSkew = readClampedInteger(dom.powTimestampMaxSkew, DEFAULT_POW_TIMESTAMP_SKEW, MIN_POW_TIMESTAMP_SKEW, MAX_POW_TIMESTAMP_SKEW);
 	return {
@@ -917,7 +933,8 @@ const buildConfigSettingsPayload = () => {
 				memory_max_min: memoryMaxMin,
 				sqlite_max_day: sqliteMaxDay,
 				sqlite_compact_after_day: sqliteCompactAfterDay,
-				device_filter: deviceFilter,
+				disk_device_filter: diskDeviceFilter,
+				network_device_filter: networkDeviceFilter,
 			},
 			pow: {
 				enabled: dom.powEnabled.checked,

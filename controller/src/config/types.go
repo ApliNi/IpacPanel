@@ -205,7 +205,8 @@ type MetricsConfig struct {
 	MemoryMaxMin          int      `yaml:"memory_max_min" json:"memory_max_min"`
 	SQLiteMaxDay          int      `yaml:"sqlite_max_day" json:"sqlite_max_day"`
 	SQLiteCompactAfterDay int      `yaml:"sqlite_compact_after_day" json:"sqlite_compact_after_day"`
-	DeviceFilter          []string `yaml:"device_filter" json:"device_filter"`
+	DiskDeviceFilter      []string `yaml:"disk_device_filter" json:"disk_device_filter"`
+	NetworkDeviceFilter   []string `yaml:"network_device_filter" json:"network_device_filter"`
 }
 
 func (c *MetricsConfig) UnmarshalYAML(value *yaml.Node) error {
@@ -216,7 +217,8 @@ func (c *MetricsConfig) UnmarshalYAML(value *yaml.Node) error {
 		MemoryMaxMin          *int      `yaml:"memory_max_min"`
 		SQLiteMaxDay          *int      `yaml:"sqlite_max_day"`
 		SQLiteCompactAfterDay *int      `yaml:"sqlite_compact_after_day"`
-		DeviceFilter          *[]string `yaml:"device_filter"`
+		DiskDeviceFilter      *[]string `yaml:"disk_device_filter"`
+		NetworkDeviceFilter   *[]string `yaml:"network_device_filter"`
 	}
 	var decoded rawMetricsConfig
 	if err := value.Decode(&decoded); err != nil {
@@ -242,8 +244,11 @@ func (c *MetricsConfig) UnmarshalYAML(value *yaml.Node) error {
 	if decoded.SQLiteCompactAfterDay != nil {
 		result.SQLiteCompactAfterDay = *decoded.SQLiteCompactAfterDay
 	}
-	if decoded.DeviceFilter != nil {
-		result.DeviceFilter = append([]string{}, (*decoded.DeviceFilter)...)
+	if decoded.DiskDeviceFilter != nil {
+		result.DiskDeviceFilter = append([]string{}, (*decoded.DiskDeviceFilter)...)
+	}
+	if decoded.NetworkDeviceFilter != nil {
+		result.NetworkDeviceFilter = append([]string{}, (*decoded.NetworkDeviceFilter)...)
 	}
 	*c = result
 	return nil

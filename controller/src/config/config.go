@@ -78,10 +78,6 @@ const (
 	maxPowSteps                     = 5000000
 	minPowTimestampSkew             = 10
 	maxPowTimestampSkew             = 300
-	legacyPowDefaultTaskCount       = 24
-	legacyPowDefaultDifficulty      = 3
-	legacyPowMaxTaskCount           = 128
-	legacyPowMaxDifficulty          = 5
 	minStartPriority                = -99999999
 	maxStartPriority                = 99999999
 	minRestartIntervalMS            = 0
@@ -115,7 +111,8 @@ var defaultConfig = Config{
 		MemoryMaxMin:          30,
 		SQLiteMaxDay:          7,
 		SQLiteCompactAfterDay: 2,
-		DeviceFilter:          nil,
+		DiskDeviceFilter:      nil,
+		NetworkDeviceFilter:   nil,
 	},
 	Web: WebConfig{
 		EnableHTTPS:    false,
@@ -697,12 +694,9 @@ func NormalizeGroupNameForStorage(group string) string {
 	return g
 }
 
-// legacyPowConfig 读取 data_version < 3 的旧版 POW 配置字段, 仅用于迁移读取.
-// 旧版由 task_count 个任务组成, 每个任务需要找到 difficulty 位十六进制前缀匹配的 nonce.
-type legacyPowConfig struct {
-	TaskCount  *int `yaml:"task_count"`
-	Difficulty *int `yaml:"difficulty"`
-	Steps      *int `yaml:"steps"`
+// legacyMetricsConfig 读取 data_version < 4 的旧版硬件过滤字段, 旧版对网卡与磁盘共用同一列表.
+type legacyMetricsConfig struct {
+	DeviceFilter *[]string `yaml:"device_filter"`
 }
 
 type persistedConfig struct {
@@ -761,7 +755,7 @@ func marshalPersistedConfig(cfg Config) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-func unmarshalPersistedConfig(data []byte) (Config, *legacyPowConfig, error) {
+func unmarshalPersistedConfig(data []byte) (Config, *legacyMetricsConfig, error) {
 	var persisted persistedConfig
 	if err := yaml.Unmarshal(data, &persisted); err != nil {
 		return Config{}, nil, err
@@ -769,17 +763,17 @@ func unmarshalPersistedConfig(data []byte) (Config, *legacyPowConfig, error) {
 	cfg := NewDefaultConfig()
 
 	var decoded struct {
-		DataVersion              *int             `yaml:"data_version"`
-		Pow                      *legacyPowConfig `yaml:"pow"`
-		WebTitle                 *string          `yaml:"web_title"`
-		Listen                   *string          `yaml:"listen"`
-		HistorySize              *int             `yaml:"history_size"`
-		AutoStartInterval        *int             `yaml:"auto_start_interval"`
-		TaskTimezone             *string          `yaml:"task_timezone"`
-		InstanceUpdateStagingDir *string          `yaml:"instance_update_staging_dir"`
-		InstanceUpdateAutoCreate *bool            `yaml:"instance_update_auto_create"`
-		Web                      *WebConfig       `yaml:"web"`
-		Debug                    *bool            `yaml:"debug"`
+		DataVersion              *int                 `yaml:"data_version"`
+		Metrics                  *legacyMetricsConfig `yaml:"metrics"`
+		WebTitle                 *string              `yaml:"web_title"`
+		Listen                   *string              `yaml:"listen"`
+		HistorySize              *int                 `yaml:"history_size"`
+		AutoStartInterval        *int                 `yaml:"auto_start_interval"`
+		TaskTimezone             *string              `yaml:"task_timezone"`
+		InstanceUpdateStagingDir *string              `yaml:"instance_update_staging_dir"`
+		InstanceUpdateAutoCreate *bool                `yaml:"instance_update_auto_create"`
+		Web                      *WebConfig           `yaml:"web"`
+		Debug                    *bool                `yaml:"debug"`
 	}
 	if err := yaml.Unmarshal(data, &decoded); err != nil {
 		return Config{}, nil, err
@@ -826,7 +820,7 @@ func unmarshalPersistedConfig(data []byte) (Config, *legacyPowConfig, error) {
 	if decoded.Debug != nil {
 		cfg.Debug = *decoded.Debug
 	}
-	return cfg, decoded.Pow, nil
+	return cfg, decoded.Metrics, nil
 }
 
 func writeConfigAtomic(path string, data []byte) error {
@@ -919,54 +913,28 @@ func migrateInstanceUpdateStagingDir(raw string) string {
 	return base
 }
 
-func migrateConfig(cfg Config, legacyPow *legacyPowConfig) Config {
+func migrateConfig(cfg Config, legacy *legacyMetricsConfig) Config {
 	if cfg.DataVersion < version.ControllerDataVersion {
 		cfg.InstanceUpdateStagingDir = migrateInstanceUpdateStagingDir(cfg.InstanceUpdateStagingDir)
-		migrateLegacyPowConfig(&cfg.Pow, legacyPow)
+		migrateLegacyMetricsConfig(&cfg.Metrics, legacy)
 		cfg.DataVersion = version.ControllerDataVersion
 	}
 	return cfg
 }
 
-// legacyPowWork 返回旧版 POW 配置的等效计算量, 次数量级约等于所需的 SHA-256 次数.
-func legacyPowWork(taskCount int, difficulty int) int64 {
-	taskCount = clampInt(taskCount, 1, legacyPowMaxTaskCount)
-	difficulty = clampInt(difficulty, 1, legacyPowMaxDifficulty)
-	work := int64(1)
-	for range difficulty {
-		work *= 16
-	}
-	return work * int64(taskCount)
-}
-
-// migrateLegacyPowConfig 将旧版的 task_count/difficulty 折算为等价的 steps.
-// 两版算法不同, 无法精确换算, 因此以默认配置 (24 个任务 / difficulty 3 对应 1250000 步) 为锚点,
-// 按计算量等比缩放并夹紧到合法范围, 避免升级后管理员的 POW 强度设置被静默丢弃.
-// 旧版配置缺少单个字段时, 缺失项按旧版默认值补足.
-func migrateLegacyPowConfig(pow *PowConfig, legacy *legacyPowConfig) {
-	if pow == nil || legacy == nil || legacy.Steps != nil {
+// migrateLegacyMetricsConfig 将旧版共用的 device_filter 复制到磁盘与网络两个列表.
+// 旧版对网卡与磁盘使用同一套规则, 复制到两边可保持升级前后的记录范围一致.
+func migrateLegacyMetricsConfig(metrics *MetricsConfig, legacy *legacyMetricsConfig) {
+	if metrics == nil || legacy == nil || legacy.DeviceFilter == nil {
 		return
 	}
-	if legacy.TaskCount == nil && legacy.Difficulty == nil {
-		return
+	rules := *legacy.DeviceFilter
+	if metrics.DiskDeviceFilter == nil {
+		metrics.DiskDeviceFilter = append([]string{}, rules...)
 	}
-	taskCount := legacyPowDefaultTaskCount
-	if legacy.TaskCount != nil {
-		taskCount = *legacy.TaskCount
+	if metrics.NetworkDeviceFilter == nil {
+		metrics.NetworkDeviceFilter = append([]string{}, rules...)
 	}
-	difficulty := legacyPowDefaultDifficulty
-	if legacy.Difficulty != nil {
-		difficulty = *legacy.Difficulty
-	}
-	baseWork := legacyPowWork(legacyPowDefaultTaskCount, legacyPowDefaultDifficulty)
-	steps := int64(defaultConfig.Pow.Steps) * legacyPowWork(taskCount, difficulty) / baseWork
-	if steps < int64(minPowSteps) {
-		steps = int64(minPowSteps)
-	}
-	if steps > int64(maxPowSteps) {
-		steps = int64(maxPowSteps)
-	}
-	pow.Steps = int(steps)
 }
 
 func LoadConfig() error {
@@ -1006,13 +974,13 @@ func LoadConfig() error {
 		return nil
 	}
 
-	loadedCfg, legacyPow, err := unmarshalPersistedConfig(data)
+	loadedCfg, legacyMetrics, err := unmarshalPersistedConfig(data)
 	if err != nil {
 		return err
 	}
 	needsSave := false
 	if loadedCfg.DataVersion < version.ControllerDataVersion {
-		loadedCfg = migrateConfig(loadedCfg, legacyPow)
+		loadedCfg = migrateConfig(loadedCfg, legacyMetrics)
 		needsSave = true
 	}
 	CurrentConfig = loadedCfg
@@ -1519,7 +1487,8 @@ func normalizeMetricsConfig(metrics *MetricsConfig) {
 	metrics.MemoryMaxMin = clampInt(metrics.MemoryMaxMin, minMetricsMemoryMin, maxMetricsMemoryMin)
 	metrics.SQLiteMaxDay = clampInt(metrics.SQLiteMaxDay, minMetricsSQLiteDay, maxMetricsSQLiteDay)
 	metrics.SQLiteCompactAfterDay = clampInt(metrics.SQLiteCompactAfterDay, minMetricsSQLiteDay, maxMetricsSQLiteDay)
-	metrics.DeviceFilter = normalizeDeviceFilter(metrics.DeviceFilter)
+	metrics.DiskDeviceFilter = normalizeDeviceFilter(metrics.DiskDeviceFilter)
+	metrics.NetworkDeviceFilter = normalizeDeviceFilter(metrics.NetworkDeviceFilter)
 }
 
 func NormalizeMetricsConfig(metrics MetricsConfig) MetricsConfig {
@@ -1552,10 +1521,17 @@ func ValidateMetricsConfig(metrics MetricsConfig) error {
 	if metrics.SQLiteCompactAfterDay < minMetricsSQLiteDay || metrics.SQLiteCompactAfterDay > maxMetricsSQLiteDay {
 		return fmt.Errorf(msg.MetricsSQLiteCompactAfterDayInvalidFmt, minMetricsSQLiteDay, maxMetricsSQLiteDay)
 	}
-	if len(metrics.DeviceFilter) > maxDeviceFilterItems {
-		return fmt.Errorf(msg.MetricsDeviceFilterTooManyFmt, maxDeviceFilterItems)
+	if err := validateDeviceFilter(msg.MetricsDiskDeviceFilterLabel, metrics.DiskDeviceFilter); err != nil {
+		return err
 	}
-	for _, rule := range metrics.DeviceFilter {
+	return validateDeviceFilter(msg.MetricsNetworkDeviceFilterLabel, metrics.NetworkDeviceFilter)
+}
+
+func validateDeviceFilter(label string, rules []string) error {
+	if len(rules) > maxDeviceFilterItems {
+		return fmt.Errorf(msg.MetricsDeviceFilterTooManyFmt, label, maxDeviceFilterItems)
+	}
+	for _, rule := range rules {
 		item := strings.TrimSpace(rule)
 		if item == "" {
 			continue
@@ -1564,10 +1540,10 @@ func ValidateMetricsConfig(metrics MetricsConfig) error {
 			item = strings.TrimPrefix(item, "!")
 		}
 		if item == "" {
-			return errors.New(msg.MetricsDeviceFilterEmptyRule)
+			return fmt.Errorf(msg.MetricsDeviceFilterEmptyRule, label)
 		}
 		if utf8.RuneCountInString(item) > maxDeviceFilterLen {
-			return fmt.Errorf(msg.MetricsDeviceFilterItemTooLongFmt, maxDeviceFilterLen)
+			return fmt.Errorf(msg.MetricsDeviceFilterItemTooLongFmt, label, maxDeviceFilterLen)
 		}
 	}
 	return nil
