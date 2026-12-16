@@ -3,7 +3,6 @@ package api
 import (
 	"IpacPanel/controller/src/instancefs"
 	"IpacPanel/controller/src/msg"
-	"IpacPanel/controller/src/web/authz"
 
 	web "IpacPanel/controller/src/web"
 
@@ -564,7 +563,7 @@ func extractArchive(ctx context.Context, fs *instancefs.InstanceFS, kind archive
 		if err := dirCache.Ensure(baseDir, baseDir); err != nil {
 			return nil, err
 		}
-		if err := ensurePathComponentsWithinRoot(fs.RootPath(), baseDir, true); err != nil {
+		if err := instancefs.EnsurePathComponentsWithinRoot(fs.RootPath(), baseDir, true); err != nil {
 			return nil, errExtractInvalidPath
 		}
 	}
@@ -590,53 +589,22 @@ func extractArchive(ctx context.Context, fs *instancefs.InstanceFS, kind archive
 
 func HandleApiFileExtract(w http.ResponseWriter, r *http.Request) {
 	var req fileExtractRequest
-	if !web.DecodeJSONBody(w, r, &req) {
+	if !web.DecodeJSONBody(w, r, &req, 0) {
 		return
 	}
-	authedUser, ok := authz.DefaultRuntime.CurrentAuthUser(r)
-	if !ok {
-		web.WriteUnauthorized(w)
-		return
-	}
-	release, ok := web.AcquireSSESlot(r)
-	if !ok {
-		web.WriteAPIError(w, http.StatusTooManyRequests, msg.TooManyStreams, nil)
-		return
-	}
-	defer release()
+	authedUser := web.MustUser(r)
 	sp, ok := web.RequireInstanceProcessByName(w, authedUser, req.Instance)
 	if !ok {
 		return
 	}
 
-	fs, err := newInstanceFS(sp)
-	if err != nil {
-		web.WriteAPIError(w, http.StatusBadRequest, msg.FilePathInvalid, err)
+	fs, err := instancefs.NewFromProcess(sp)
+	if writeError(w, http.StatusBadRequest, msg.FilePathInvalid, err) {
 		return
 	}
-	archiveSafePath, archiveInfo, err := fs.ResolveExtractSource(req.Path)
+	archiveSafePath, archiveInfo, err := fs.ResolveRequiredExistingFile(req.Path)
 	if err != nil {
-		var accessErr *instancefs.PathAccessError
-		if errors.Is(err, os.ErrNotExist) {
-			web.WriteAPIError(w, http.StatusNotFound, msg.FileNotFound, nil)
-			return
-		}
-		if errors.As(err, &accessErr) {
-			switch accessErr.Kind {
-			case instancefs.PathAccessErrorRequired:
-				web.WriteAPIError(w, http.StatusBadRequest, msg.FilePathRequired, nil)
-			case instancefs.PathAccessErrorDirectory:
-				web.WriteAPIError(w, http.StatusBadRequest, msg.TargetIsDirectory, nil)
-			case instancefs.PathAccessErrorStat:
-				web.WriteAPIError(w, http.StatusBadRequest, msg.ReadFileInfoFailed, accessErr.Err)
-			case instancefs.PathAccessErrorResolve, instancefs.PathAccessErrorWithinRoot:
-				web.WriteAPIError(w, http.StatusBadRequest, msg.FilePathInvalid, accessErr.Err)
-			default:
-				web.WriteAPIError(w, http.StatusBadRequest, msg.FilePathInvalid, fmt.Errorf("unknown path access error kind %q: %w", accessErr.Kind, accessErr.Err))
-			}
-			return
-		}
-		web.WriteAPIError(w, http.StatusBadRequest, msg.FilePathInvalid, err)
+		writeRequiredFileAccessError(w, err)
 		return
 	}
 	archivePath := archiveSafePath.AbsPath()
@@ -670,30 +638,13 @@ func HandleApiFileExtract(w http.ResponseWriter, r *http.Request) {
 		defaultDirName = archiveName
 	}
 
-	sse, ok := web.BeginSSE(w)
+	sse, release, ok := web.BeginSSELimited(w, r)
 	if !ok {
 		return
 	}
-	web.LogWebAccess(w, r, http.StatusOK)
+	defer release()
 
-	keepAliveStop := make(chan struct{})
-	defer close(keepAliveStop)
-	go func() {
-		t := time.NewTicker(sseKeepaliveInterval)
-		defer t.Stop()
-		for {
-			select {
-			case <-t.C:
-				if err := sse.SendComment(); err != nil {
-					return
-				}
-			case <-r.Context().Done():
-				return
-			case <-keepAliveStop:
-				return
-			}
-		}
-	}()
+	defer startSSEKeepalive(sse, r.Context(), nil)()
 
 	if err := sendFileExtractProgress(sse, "identifying", 0, 0, 0); err != nil {
 		web.MarkAPIError(w, http.StatusInternalServerError, msg.WriteExtractProgressFailed, err)

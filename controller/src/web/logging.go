@@ -3,6 +3,7 @@ package web
 import (
 	cfg "IpacPanel/controller/src/config"
 	"IpacPanel/controller/src/msg"
+	"IpacPanel/controller/src/web/authz"
 	"bufio"
 	"crypto/rand"
 	"encoding/hex"
@@ -17,65 +18,6 @@ import (
 	"strings"
 	"time"
 )
-
-func remoteIP(r *http.Request) string {
-	if r == nil {
-		return ""
-	}
-	remote := strings.TrimSpace(r.RemoteAddr)
-	host, _, err := net.SplitHostPort(remote)
-	if err == nil {
-		return strings.TrimSpace(host)
-	}
-	return remote
-}
-
-func trustedForwardedProto(r *http.Request) string {
-	if r == nil {
-		return ""
-	}
-	if !cfg.IsTrustedProxyIP(remoteIP(r)) {
-		return ""
-	}
-	forwarded := strings.TrimSpace(r.Header.Get("Forwarded"))
-	if forwarded != "" {
-		parts := strings.Split(forwarded, ",")
-		for _, part := range parts {
-			segments := strings.Split(part, ";")
-			for _, segment := range segments {
-				kv := strings.SplitN(strings.TrimSpace(segment), "=", 2)
-				if len(kv) != 2 {
-					continue
-				}
-				if !strings.EqualFold(strings.TrimSpace(kv[0]), "proto") {
-					continue
-				}
-				proto := strings.Trim(strings.TrimSpace(kv[1]), `"`)
-				if strings.EqualFold(proto, "https") {
-					return "https"
-				}
-				if strings.EqualFold(proto, "http") {
-					return "http"
-				}
-			}
-		}
-	}
-	proto := strings.TrimSpace(r.Header.Get("X-Forwarded-Proto"))
-	if proto == "" {
-		return ""
-	}
-	if idx := strings.Index(proto, ","); idx >= 0 {
-		proto = proto[:idx]
-	}
-	proto = strings.TrimSpace(proto)
-	if strings.EqualFold(proto, "https") {
-		return "https"
-	}
-	if strings.EqualFold(proto, "http") {
-		return "http"
-	}
-	return ""
-}
 
 type requestLogState struct {
 	requestID    string
@@ -92,7 +34,6 @@ type requestLogState struct {
 type requestLogCarrier interface {
 	RequestLogState() *requestLogState
 	StatusCode() int
-	BytesWritten() int64
 	WroteHeader() bool
 }
 
@@ -102,10 +43,9 @@ type responseWriterUnwrapper interface {
 
 type loggingResponseWriter struct {
 	http.ResponseWriter
-	statusCode   int
-	bytesWritten int64
-	wroteHeader  bool
-	state        *requestLogState
+	statusCode  int
+	wroteHeader bool
+	state       *requestLogState
 }
 
 func newLoggingResponseWriter(w http.ResponseWriter, requestID string) *loggingResponseWriter {
@@ -134,7 +74,6 @@ func (w *loggingResponseWriter) Write(data []byte) (int, error) {
 		w.WriteHeader(http.StatusOK)
 	}
 	n, err := w.ResponseWriter.Write(data)
-	w.bytesWritten += int64(n)
 	return n, err
 }
 
@@ -165,7 +104,6 @@ func (w *loggingResponseWriter) ReadFrom(r io.Reader) (int64, error) {
 		w.WriteHeader(http.StatusOK)
 	}
 	n, err := readerFrom.ReadFrom(r)
-	w.bytesWritten += n
 	return n, err
 }
 
@@ -177,20 +115,11 @@ func (w *loggingResponseWriter) StatusCode() int {
 	return w.statusCode
 }
 
-func (w *loggingResponseWriter) BytesWritten() int64 {
-	return w.bytesWritten
-}
-
 func (w *loggingResponseWriter) WroteHeader() bool {
 	return w.wroteHeader
 }
 
 func WithRequestLogging(next http.Handler) http.Handler {
-	if next == nil {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			http.NotFound(w, r)
-		})
-	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requestID := newRequestID()
 		lw := newLoggingResponseWriter(w, requestID)
@@ -205,11 +134,6 @@ func WithRequestLogging(next http.Handler) http.Handler {
 }
 
 func WithRecover(next http.Handler) http.Handler {
-	if next == nil {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			http.NotFound(w, r)
-		})
-	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
 			recovered := recover()
@@ -230,7 +154,7 @@ func WithRecover(next http.Handler) http.Handler {
 				return
 			}
 			if strings.HasPrefix(r.URL.Path, "/api/") {
-				WriteJSONStatus(w, http.StatusInternalServerError, APIResponse{Error: msg.InternalServerError}, msg.WritePanicResponseFailed)
+				WriteJSONStatus(w, http.StatusInternalServerError, APIResponse{Error: msg.InternalServerError})
 				return
 			}
 			http.Error(w, msg.InternalServerError, http.StatusInternalServerError)
@@ -239,52 +163,32 @@ func WithRecover(next http.Handler) http.Handler {
 	})
 }
 
-func MarkRequestUser(w http.ResponseWriter, username string) {
+func markRequestField(w http.ResponseWriter, value string, field func(*requestLogState) *string) {
 	state := GetRequestLogState(w)
 	if state == nil {
 		return
 	}
-	username = strings.TrimSpace(username)
-	if username == "" {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
 		return
 	}
-	state.user = username
+	*field(state) = trimmed
+}
+
+func MarkRequestUser(w http.ResponseWriter, username string) {
+	markRequestField(w, username, func(state *requestLogState) *string { return &state.user })
 }
 
 func MarkRequestInstance(w http.ResponseWriter, instanceName string) {
-	state := GetRequestLogState(w)
-	if state == nil {
-		return
-	}
-	instanceName = strings.TrimSpace(instanceName)
-	if instanceName == "" {
-		return
-	}
-	state.instance = instanceName
+	markRequestField(w, instanceName, func(state *requestLogState) *string { return &state.instance })
 }
 
 func MarkRequestRouteKind(w http.ResponseWriter, routeKind string) {
-	state := GetRequestLogState(w)
-	if state == nil {
-		return
-	}
-	routeKind = strings.TrimSpace(routeKind)
-	if routeKind == "" {
-		return
-	}
-	state.routeKind = routeKind
+	markRequestField(w, routeKind, func(state *requestLogState) *string { return &state.routeKind })
 }
 
 func MarkRequestAction(w http.ResponseWriter, action string) {
-	state := GetRequestLogState(w)
-	if state == nil {
-		return
-	}
-	action = strings.TrimSpace(action)
-	if action == "" {
-		return
-	}
-	state.action = action
+	markRequestField(w, action, func(state *requestLogState) *string { return &state.action })
 }
 
 func MarkAPIError(w http.ResponseWriter, statusCode int, userMessage string, err error) {
@@ -319,7 +223,7 @@ type APIResponse struct {
 	Error string      `json:"error,omitempty"`
 }
 
-func WriteJSONStatus(w http.ResponseWriter, statusCode int, data interface{}, _ string) {
+func WriteJSONStatus(w http.ResponseWriter, statusCode int, data interface{}) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(statusCode)
 	_ = json.NewEncoder(w).Encode(data)
@@ -327,11 +231,11 @@ func WriteJSONStatus(w http.ResponseWriter, statusCode int, data interface{}, _ 
 
 func WriteAPIError(w http.ResponseWriter, statusCode int, userMessage string, err error) {
 	MarkAPIError(w, statusCode, userMessage, err)
-	WriteJSONStatus(w, statusCode, APIResponse{Error: strings.TrimSpace(userMessage)}, "")
+	WriteJSONStatus(w, statusCode, APIResponse{Error: strings.TrimSpace(userMessage)})
 }
 
 func WriteOK(w http.ResponseWriter, data interface{}) {
-	WriteJSONStatus(w, http.StatusOK, APIResponse{Data: data}, "")
+	WriteJSONStatus(w, http.StatusOK, APIResponse{Data: data})
 }
 
 func LogEvent(fields ...logField) {
@@ -447,7 +351,7 @@ func clientIP(r *http.Request) string {
 	if r == nil {
 		return ""
 	}
-	requestIP := remoteIP(r)
+	requestIP := authz.RemoteIP(r)
 	if cfg.IsTrustedProxyIP(requestIP) {
 		if forwarded := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); forwarded != "" {
 			parts := strings.Split(forwarded, ",")

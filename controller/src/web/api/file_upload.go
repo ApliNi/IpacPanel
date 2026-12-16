@@ -4,7 +4,6 @@ import (
 	"IpacPanel/controller/src/atomic/file"
 	"IpacPanel/controller/src/instancefs"
 	"IpacPanel/controller/src/msg"
-	"IpacPanel/controller/src/web/authz"
 
 	web "IpacPanel/controller/src/web"
 
@@ -226,7 +225,6 @@ type fileUploadSession struct {
 	ChunkCount      int
 	Overwrite       bool
 	ReplaceMode     bool
-	CreatedAt       time.Time
 	LastChunkAt     time.Time
 	UploadedCount   int
 	UploadedChunks  []uint64
@@ -310,7 +308,9 @@ func newUploadedChunkBitset(chunkCount int) []uint64 {
 	return make([]uint64, words)
 }
 
-func acquireUploadSession(uploadID string) (*fileUploadSession, bool) {
+// acquireUploadSessionCommon 取回可写会话并计入活动请求数; rejectCancel 拒绝已请求取消的会话,
+// reject 列出额外拒绝的状态.
+func acquireUploadSessionCommon(uploadID string, rejectCancel bool, reject ...uploadSessionStatus) (*fileUploadSession, bool) {
 	cleanupExpiredCommittedUploadSessions()
 	if strings.TrimSpace(uploadID) == "" {
 		return nil, false
@@ -322,31 +322,15 @@ func acquireUploadSession(uploadID string) (*fileUploadSession, bool) {
 		uploads.mu.Unlock()
 		return nil, false
 	}
-	if session.CancelRequested || session.Status == uploadSessionCanceled || session.Status == uploadSessionCompleting || session.Status == uploadSessionCommitted {
+	if rejectCancel && session.CancelRequested {
 		uploads.mu.Unlock()
 		return nil, false
 	}
-	atomic.AddInt32(&session.ActiveRequests, 1)
-	session.LastChunkAt = now
-	uploads.mu.Unlock()
-	return session, true
-}
-
-func acquireUploadSessionForChunk(uploadID string) (*fileUploadSession, bool) {
-	cleanupExpiredCommittedUploadSessions()
-	if strings.TrimSpace(uploadID) == "" {
-		return nil, false
-	}
-	now := time.Now()
-	uploads.mu.Lock()
-	session, ok := uploads.sessions[uploadID]
-	if !ok || session == nil {
-		uploads.mu.Unlock()
-		return nil, false
-	}
-	if session.CancelRequested || session.Status == uploadSessionCanceled {
-		uploads.mu.Unlock()
-		return nil, false
+	for _, status := range reject {
+		if session.Status == status {
+			uploads.mu.Unlock()
+			return nil, false
+		}
 	}
 	atomic.AddInt32(&session.ActiveRequests, 1)
 	session.LastChunkAt = now
@@ -386,18 +370,6 @@ func removeUploadCleanupPathIfIdle(session *fileUploadSession) bool {
 		_ = file.RemoveRegisteredTempPath(session.CleanupPath)
 	}
 	return true
-}
-
-func uploadStagePath(session *fileUploadSession, plan uploadChunkPlan) (string, error) {
-	if session == nil {
-		return "", errors.New(msg.UploadSessionRequired)
-	}
-	stageRoot := strings.TrimSpace(session.StageRoot)
-	stagePath := strings.TrimSpace(session.StagePath)
-	if stageRoot == "" || stagePath == "" {
-		return "", errors.New(msg.UploadTempDirMissing)
-	}
-	return stagePath, nil
 }
 
 func validateUploadStageFileIdentity(session *fileUploadSession) error {
@@ -456,9 +428,6 @@ var uploadChunkBufferPool = sync.Pool{
 }
 
 func writeUploadChunkToStage(session *fileUploadSession, plan uploadChunkPlan, src io.Reader) error {
-	if _, err := uploadStagePath(session, plan); err != nil {
-		return err
-	}
 	out, _, err := openUploadStageFile(session, os.O_WRONLY)
 	if err != nil {
 		return err
@@ -745,23 +714,6 @@ func cancelUploadSession(uploadID string, validate func(*fileUploadSession) erro
 	return "", true, nil
 }
 
-func acquireUploadSessionForComplete(uploadID string) (*fileUploadSession, bool) {
-	cleanupExpiredCommittedUploadSessions()
-	if strings.TrimSpace(uploadID) == "" {
-		return nil, false
-	}
-	now := time.Now()
-	uploads.mu.Lock()
-	defer uploads.mu.Unlock()
-	session, ok := uploads.sessions[uploadID]
-	if !ok || session == nil {
-		return nil, false
-	}
-	atomic.AddInt32(&session.ActiveRequests, 1)
-	session.LastChunkAt = now
-	return session, true
-}
-
 func beginUploadCompletion(session *fileUploadSession) (uploadSessionStatus, <-chan struct{}) {
 	if session == nil {
 		return uploadSessionCanceled, nil
@@ -832,23 +784,16 @@ func resetUploadCompletionToActive(session *fileUploadSession) {
 	finishUploadCompletion(session, uploadSessionActive)
 }
 
-func writeUploadCompleteSuccess(w http.ResponseWriter, sp *process.InstanceProcess, session *fileUploadSession) {
+func writeFileUploadCompleteResponse(w http.ResponseWriter, session *fileUploadSession) {
 	if w == nil || session == nil {
-		return
-	}
-	writeFileUploadCompleteResponse(w, session.DirPath, session.FileName, session.UploadID)
-}
-
-func writeFileUploadCompleteResponse(w http.ResponseWriter, dirPath string, fileName string, uploadID string) {
-	if w == nil {
 		return
 	}
 	web.WriteOK(w, map[string]any{
 		"ok":        true,
 		"completed": true,
-		"upload_id": uploadID,
-		"path":      dirPath,
-		"name":      fileName,
+		"upload_id": session.UploadID,
+		"path":      session.DirPath,
+		"name":      session.FileName,
 		"status":    string(uploadSessionCommitted),
 	})
 }
@@ -870,7 +815,7 @@ func completeUploadSession(w http.ResponseWriter, r *http.Request, sp *process.I
 		return
 	case uploadSessionCommitted:
 		writeUploadResponseIfRequestActive(w, r, func() {
-			writeUploadCompleteSuccess(w, sp, session)
+			writeFileUploadCompleteResponse(w, session)
 		})
 		return
 	case uploadSessionCompleting:
@@ -884,7 +829,7 @@ func completeUploadSession(w http.ResponseWriter, r *http.Request, sp *process.I
 		refreshed, exists := loadUploadSession(session.UploadID)
 		if !exists {
 			writeUploadResponseIfRequestActive(w, r, func() {
-				writeUploadCompleteSuccess(w, sp, session)
+				writeFileUploadCompleteResponse(w, session)
 			})
 			return
 		}
@@ -910,7 +855,7 @@ func completeUploadSession(w http.ResponseWriter, r *http.Request, sp *process.I
 		refreshedStatus, _ := uploadSessionStatusSnapshot(session)
 		if refreshedStatus == uploadSessionCommitted {
 			writeUploadResponseIfRequestActive(w, r, func() {
-				writeUploadCompleteSuccess(w, sp, session)
+				writeFileUploadCompleteResponse(w, session)
 			})
 			return
 		}
@@ -979,7 +924,7 @@ func completeUploadSession(w http.ResponseWriter, r *http.Request, sp *process.I
 
 	// Chunk data is already persisted in the staging file. Commit the staging file
 	// with an atomic replace/rename so interrupted uploads never expose partial target files.
-	fs, err := newInstanceFS(sp)
+	fs, err := instancefs.NewFromProcess(sp)
 	if err != nil {
 		completionStatus = uploadSessionActive
 		writeUploadResponseIfRequestActive(w, r, func() {
@@ -1077,12 +1022,12 @@ func completeUploadSession(w http.ResponseWriter, r *http.Request, sp *process.I
 	}
 	completionStatus = uploadSessionCommitted
 	writeUploadResponseIfRequestActive(w, r, func() {
-		writeUploadCompleteSuccess(w, sp, session)
+		writeFileUploadCompleteResponse(w, session)
 	})
 }
 
 func getInstanceFileTarget(sp *process.InstanceProcess, dirPath string, fileName string) (*instancefs.UploadTarget, error) {
-	fs, err := newInstanceFS(sp)
+	fs, err := instancefs.NewFromProcess(sp)
 	if err != nil {
 		return nil, err
 	}
@@ -1117,10 +1062,6 @@ func validateUploadPlan(size int64, chunkSize int64, chunkCount int) (int64, int
 }
 
 func planUploadChunkWrite(session *fileUploadSession, index int) (uploadChunkPlan, error) {
-	return planSingleFileUploadChunkWrite(session, index)
-}
-
-func planSingleFileUploadChunkWrite(session *fileUploadSession, index int) (uploadChunkPlan, error) {
 	if session == nil {
 		return uploadChunkPlan{}, errors.New(msg.UploadSessionRequired)
 	}
@@ -1151,47 +1092,96 @@ func planSingleFileUploadChunkWrite(session *fileUploadSession, index int) (uplo
 	return uploadChunkPlan{Index: index, Offset: offset, Size: expectedSize}, nil
 }
 
+// checkUploadFreeDiskSpace 拒绝大小不小于目录所在磁盘可用空间的上传.
+func checkUploadFreeDiskSpace(w http.ResponseWriter, dir string, size int64) bool {
+	if size <= 0 {
+		return true
+	}
+	free, err := compat.GetFreeDiskBytes(dir)
+	if err != nil {
+		web.WriteAPIError(w, http.StatusInternalServerError, msg.GetDiskSpaceFailed, err)
+		return false
+	}
+	if uint64(size) >= free {
+		web.WriteAPIError(w, http.StatusRequestEntityTooLarge, msg.InsufficientDiskSpace, nil)
+		return false
+	}
+	return true
+}
+
+// prepareUploadStageFile 创建已注册的上传暂存文件并预置大小, 成功后由调用方负责清理.
+func prepareUploadStageFile(w http.ResponseWriter, size int64, create func() (*os.File, string, error)) (string, os.FileInfo, bool) {
+	f, path, err := create()
+	if err != nil {
+		web.WriteAPIError(w, http.StatusInternalServerError, msg.CreateUploadTempDirFailed, err)
+		return "", nil, false
+	}
+	closed := false
+	ready := false
+	defer func() {
+		if !closed {
+			_ = f.Close()
+		}
+		if !ready {
+			_ = file.RemoveRegisteredTempPath(path)
+		}
+	}()
+	if err := f.Truncate(size); err != nil {
+		web.WriteAPIError(w, http.StatusInternalServerError, msg.CreateUploadTempDirFailed, err)
+		return "", nil, false
+	}
+	if err := f.Sync(); err != nil {
+		web.WriteAPIError(w, http.StatusInternalServerError, msg.CreateUploadTempDirFailed, err)
+		return "", nil, false
+	}
+	if err := f.Close(); err != nil {
+		web.WriteAPIError(w, http.StatusInternalServerError, msg.CreateUploadTempDirFailed, err)
+		return "", nil, false
+	}
+	closed = true
+	info, err := os.Lstat(path)
+	if err != nil {
+		web.WriteAPIError(w, http.StatusInternalServerError, msg.CreateUploadTempDirFailed, err)
+		return "", nil, false
+	}
+	ready = true
+	return path, info, true
+}
+
 func HandleApiFileUploadInit(w http.ResponseWriter, r *http.Request) {
 	var req fileUploadInitRequest
-	if !web.DecodeJSONBody(w, r, &req) {
+	if !web.DecodeJSONBody(w, r, &req, 0) {
 		return
 	}
-	authedUser, ok := authz.DefaultRuntime.CurrentAuthUser(r)
-	if !ok {
-		web.WriteUnauthorized(w)
-		return
-	}
+	authedUser := web.MustUser(r)
 	name := strings.TrimSpace(req.Instance)
 	sp, ok := web.RequireInstanceProcessByName(w, authedUser, name)
 	if !ok {
 		return
 	}
 
-	fileName, err := ensureFileName(req.Name)
+	fileName, err := instancefs.EnsureFileName(req.Name)
 	if err != nil {
-		writeFileNameValidationError(w, err)
+		web.WriteAPIError(w, http.StatusBadRequest, err.Error(), err)
 		return
 	}
 
 	normalizedSize := req.Size
 	normalizedChunkSize, normalizedChunkCount, err := validateUploadPlan(req.Size, req.ChunkSize, req.ChunkCount)
-	if err != nil {
-		web.WriteAPIError(w, http.StatusBadRequest, msg.UploadParamsInvalid, err)
+	if writeError(w, http.StatusBadRequest, msg.UploadParamsInvalid, err) {
 		return
 	}
 
 	target, err := getInstanceFileTarget(sp, req.Path, fileName)
-	if err != nil {
-		web.WriteAPIError(w, http.StatusBadRequest, msg.FilePathInvalid, err)
+	if writeError(w, http.StatusBadRequest, msg.FilePathInvalid, err) {
 		return
 	}
 	relativePath := target.DirRel()
 	targetPath := target.TargetPath()
 
 	// 自动创建目标目录 (如果不存在), 减少前端逐级创建目录的请求
-	fs, err := newInstanceFS(sp)
-	if err != nil {
-		web.WriteAPIError(w, http.StatusInternalServerError, msg.FilePathInvalid, err)
+	fs, err := instancefs.NewFromProcess(sp)
+	if writeError(w, http.StatusInternalServerError, msg.FilePathInvalid, err) {
 		return
 	}
 	if err := fs.EnsureUploadTargetDirectory(*target); err != nil {
@@ -1217,56 +1207,24 @@ func HandleApiFileUploadInit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	stageFile, stagePath, err := fs.OpenRegisteredUploadAtomicFile(*target, 0644)
-	if err != nil {
-		web.WriteAPIError(w, http.StatusInternalServerError, msg.CreateUploadTempDirFailed, err)
+	stagePath, stageInfo, ok := prepareUploadStageFile(w, normalizedSize, func() (*os.File, string, error) {
+		return fs.OpenRegisteredUploadAtomicFile(*target, 0644)
+	})
+	if !ok {
 		return
 	}
-	stageClosed := false
 	stageCommitted := false
 	defer func() {
-		if !stageClosed {
-			_ = stageFile.Close()
-		}
 		if !stageCommitted {
 			_ = file.RemoveRegisteredTempPath(stagePath)
 		}
 	}()
-	if err := stageFile.Truncate(normalizedSize); err != nil {
-		web.WriteAPIError(w, http.StatusInternalServerError, msg.CreateUploadTempDirFailed, err)
+	if !checkUploadFreeDiskSpace(w, filepath.Dir(stagePath), normalizedSize) {
 		return
-	}
-	if err := stageFile.Sync(); err != nil {
-		web.WriteAPIError(w, http.StatusInternalServerError, msg.CreateUploadTempDirFailed, err)
-		return
-	}
-	if err := stageFile.Close(); err != nil {
-		web.WriteAPIError(w, http.StatusInternalServerError, msg.CreateUploadTempDirFailed, err)
-		return
-	}
-	stageClosed = true
-	stageInfo, err := os.Lstat(stagePath)
-	if err != nil {
-		web.WriteAPIError(w, http.StatusInternalServerError, msg.CreateUploadTempDirFailed, err)
-		return
-	}
-
-	if req.Size > 0 {
-		freeTemp, err := compat.GetFreeDiskBytes(filepath.Dir(stagePath))
-		if err != nil {
-			web.WriteAPIError(w, http.StatusInternalServerError, msg.GetDiskSpaceFailed, err)
-			return
-		}
-		// Do not allow uploading a file that is >= available disk space.
-		if uint64(req.Size) >= freeTemp {
-			web.WriteAPIError(w, http.StatusRequestEntityTooLarge, msg.InsufficientDiskSpace, nil)
-			return
-		}
 	}
 
 	uploadID, err := createUploadID()
-	if err != nil {
-		web.WriteAPIError(w, http.StatusInternalServerError, msg.GenerateUploadIDFailed, err)
+	if writeError(w, http.StatusInternalServerError, msg.GenerateUploadIDFailed, err) {
 		return
 	}
 
@@ -1286,7 +1244,6 @@ func HandleApiFileUploadInit(w http.ResponseWriter, r *http.Request) {
 		ChunkSize:      normalizedChunkSize,
 		ChunkCount:     normalizedChunkCount,
 		Overwrite:      req.Overwrite,
-		CreatedAt:      time.Now(),
 		LastChunkAt:    time.Now(),
 		UploadedCount:  0,
 		UploadedChunks: newUploadedChunkBitset(normalizedChunkCount),
@@ -1299,12 +1256,82 @@ func HandleApiFileUploadInit(w http.ResponseWriter, r *http.Request) {
 	web.WriteOK(w, &fileUploadInitResponse{UploadID: uploadID})
 }
 
-func HandleApiFileUploadChunk(w http.ResponseWriter, r *http.Request) {
-	authedUser, ok := authz.DefaultRuntime.CurrentAuthUser(r)
-	if !ok {
-		web.WriteUnauthorized(w)
-		return
+// handleUploadChunkCore 校验并写入单个上传分片, 返回全部分片是否已收齐;
+// handled 为 true 表示已写出响应 (错误或重复分片), 成功响应与提交由调用方处理.
+func handleUploadChunkCore(w http.ResponseWriter, r *http.Request, session *fileUploadSession, index int) (completed bool, handled bool) {
+	plan, err := planUploadChunkWrite(session, index)
+	if err != nil {
+		web.WriteAPIError(w, http.StatusBadRequest, msg.UploadChunkParamsInvalid, err)
+		return false, true
 	}
+	// Validate known Content-Length without buffering the whole chunk.
+	if r.ContentLength >= 0 && r.ContentLength != plan.Size {
+		web.WriteAPIError(w, http.StatusBadRequest, msg.UploadChunkSizeMismatch, fmt.Errorf(msg.ExpectedGotFmt, plan.Size, r.ContentLength))
+		return false, true
+	}
+	chunkLock := getUploadChunkLock(session, index)
+	if chunkLock == nil {
+		web.WriteAPIError(w, http.StatusInternalServerError, msg.UploadSessionInvalid, errors.New(msg.UploadChunkLockNil))
+		return false, true
+	}
+	chunkLock.Lock()
+	defer chunkLock.Unlock()
+
+	uploads.mu.RLock()
+	alreadyReceived := isUploadChunkReceivedLocked(session, index)
+	alreadyCompleted := session.ChunkCount > 0 && session.UploadedCount >= session.ChunkCount
+	uploads.mu.RUnlock()
+	if alreadyReceived {
+		if err := validateUploadStageFileIdentity(session); err != nil {
+			web.WriteAPIError(w, http.StatusBadRequest, msg.UploadSessionInvalid, err)
+			return false, true
+		}
+		if err := drainUploadRequestBodyLimited(r.Body, plan.Size); err != nil {
+			var maxErr *http.MaxBytesError
+			if errors.As(err, &maxErr) {
+				web.WriteAPIError(w, http.StatusRequestEntityTooLarge, msg.UploadChunkTooLarge, nil)
+				return false, true
+			}
+			web.WriteAPIError(w, http.StatusBadRequest, msg.ReadUploadChunkFailed, err)
+			return false, true
+		}
+		return alreadyCompleted, false
+	}
+	if err := writeUploadChunkToStage(session, plan, r.Body); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			web.WriteAPIError(w, http.StatusRequestEntityTooLarge, msg.UploadChunkTooLarge, nil)
+			return false, true
+		}
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			web.WriteAPIError(w, http.StatusBadRequest, msg.UploadChunkIncomplete, err)
+			return false, true
+		}
+		web.WriteAPIError(w, http.StatusBadRequest, msg.ReadUploadChunkFailed, err)
+		return false, true
+	}
+	// Ensure we didn't receive extra bytes beyond expectedSize.
+	// This is cheap (reads at most 1 byte) and keeps chunk boundaries strict.
+	var extra [1]byte
+	if n, err := r.Body.Read(extra[:]); n > 0 {
+		web.WriteAPIError(w, http.StatusBadRequest, msg.UploadChunkDataExceedsExpected, fmt.Errorf(msg.ReceivedMoreThanFmt, plan.Size))
+		return false, true
+	} else if err != nil && !errors.Is(err, io.EOF) {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			web.WriteAPIError(w, http.StatusRequestEntityTooLarge, msg.UploadChunkTooLarge, nil)
+			return false, true
+		}
+		web.WriteAPIError(w, http.StatusBadRequest, msg.ReadUploadChunkFailed, err)
+		return false, true
+	}
+	// Mark the upload active only after chunk data is written to staging.
+	completed = markUploadChunkReceived(session, index)
+	return completed, false
+}
+
+func HandleApiFileUploadChunk(w http.ResponseWriter, r *http.Request) {
+	authedUser := web.MustUser(r)
 	name, ok := web.RequireAccessibleInstanceNameByName(w, authedUser, r.Header.Get(uploadInstanceHeader))
 	if !ok {
 		return
@@ -1317,12 +1344,11 @@ func HandleApiFileUploadChunk(w http.ResponseWriter, r *http.Request) {
 	}
 
 	index, err := strconv.Atoi(strings.TrimSpace(r.Header.Get(uploadChunkHeaderName)))
-	if err != nil {
-		web.WriteAPIError(w, http.StatusBadRequest, msg.InvalidChunkIndex, err)
+	if writeError(w, http.StatusBadRequest, msg.InvalidChunkIndex, err) {
 		return
 	}
 
-	session, ok := acquireUploadSessionForChunk(uploadID)
+	session, ok := acquireUploadSessionCommon(uploadID, true, uploadSessionCanceled)
 	if !ok {
 		web.WriteAPIError(w, http.StatusNotFound, msg.UploadSessionNotFound, nil)
 		return
@@ -1341,12 +1367,11 @@ func HandleApiFileUploadChunk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	plan, err := planUploadChunkWrite(session, index)
-	if err != nil {
-		web.WriteAPIError(w, http.StatusBadRequest, msg.UploadChunkParamsInvalid, err)
-		return
-	}
 	if uploadSessionIsCommittedOrCompleting(session) {
+		plan, err := planUploadChunkWrite(session, index)
+		if writeError(w, http.StatusBadRequest, msg.UploadChunkParamsInvalid, err) {
+			return
+		}
 		if err := drainUploadRequestBodyLimited(r.Body, plan.Size); err != nil {
 			var maxErr *http.MaxBytesError
 			if errors.As(err, &maxErr) {
@@ -1364,93 +1389,14 @@ func HandleApiFileUploadChunk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Validate known Content-Length without buffering the whole chunk.
-	if r.ContentLength >= 0 && r.ContentLength != plan.Size {
-		web.WriteAPIError(w, http.StatusBadRequest, msg.UploadChunkSizeMismatch, fmt.Errorf(msg.ExpectedGotFmt, plan.Size, r.ContentLength))
+	completed, handled := handleUploadChunkCore(w, r, session, index)
+	if handled {
 		return
 	}
-
-	chunkLock := getUploadChunkLock(session, index)
-	if chunkLock == nil {
-		web.WriteAPIError(w, http.StatusInternalServerError, msg.UploadSessionInvalid, errors.New(msg.UploadChunkLockNil))
-		return
-	}
-	chunkLock.Lock()
-	chunkLocked := true
-	defer func() {
-		if chunkLocked {
-			chunkLock.Unlock()
-		}
-	}()
-
-	uploads.mu.RLock()
-	alreadyReceived := isUploadChunkReceivedLocked(session, index)
-	alreadyCompleted := session.ChunkCount > 0 && session.UploadedCount >= session.ChunkCount
-	uploads.mu.RUnlock()
-	if alreadyReceived {
-		if err := validateUploadStageFileIdentity(session); err != nil {
-			web.WriteAPIError(w, http.StatusBadRequest, msg.UploadSessionInvalid, err)
-			return
-		}
-		if err := drainUploadRequestBodyLimited(r.Body, plan.Size); err != nil {
-			var maxErr *http.MaxBytesError
-			if errors.As(err, &maxErr) {
-				web.WriteAPIError(w, http.StatusRequestEntityTooLarge, msg.UploadChunkTooLarge, nil)
-				return
-			}
-			web.WriteAPIError(w, http.StatusBadRequest, msg.ReadUploadChunkFailed, err)
-			return
-		}
-		if alreadyCompleted {
-			chunkLock.Unlock()
-			chunkLocked = false
-			sp, ok := web.RequireInstanceProcessByName(w, authedUser, name)
-			if !ok {
-				return
-			}
-			completeUploadSession(w, r, sp, session, name, authedUser.User)
-			return
-		}
-		web.WriteOK(w, map[string]bool{"ok": true, "completed": false})
-		return
-	}
-	if err := writeUploadChunkToStage(session, plan, r.Body); err != nil {
-		var maxErr *http.MaxBytesError
-		if errors.As(err, &maxErr) {
-			web.WriteAPIError(w, http.StatusRequestEntityTooLarge, msg.UploadChunkTooLarge, nil)
-			return
-		}
-		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-			web.WriteAPIError(w, http.StatusBadRequest, msg.UploadChunkIncomplete, err)
-			return
-		}
-		web.WriteAPIError(w, http.StatusBadRequest, msg.ReadUploadChunkFailed, err)
-		return
-	}
-	// Ensure we didn't receive extra bytes beyond expectedSize.
-	// This is cheap (reads at most 1 byte) and keeps chunk boundaries strict.
-	var extra [1]byte
-	if n, err := r.Body.Read(extra[:]); n > 0 {
-		web.WriteAPIError(w, http.StatusBadRequest, msg.UploadChunkDataExceedsExpected, fmt.Errorf(msg.ReceivedMoreThanFmt, plan.Size))
-		return
-	} else if err != nil && !errors.Is(err, io.EOF) {
-		var maxErr *http.MaxBytesError
-		if errors.As(err, &maxErr) {
-			web.WriteAPIError(w, http.StatusRequestEntityTooLarge, msg.UploadChunkTooLarge, nil)
-			return
-		}
-		web.WriteAPIError(w, http.StatusBadRequest, msg.ReadUploadChunkFailed, err)
-		return
-	}
-	// Mark the upload active only after chunk data is written to staging.
-	completed := markUploadChunkReceived(session, index)
-	chunkLock.Unlock()
-	chunkLocked = false
 	if !completed {
 		web.WriteOK(w, map[string]bool{"ok": true, "completed": false})
 		return
 	}
-
 	sp, ok := web.RequireInstanceProcessByName(w, authedUser, name)
 	if !ok {
 		return
@@ -1460,14 +1406,10 @@ func HandleApiFileUploadChunk(w http.ResponseWriter, r *http.Request) {
 
 func HandleApiFileUploadComplete(w http.ResponseWriter, r *http.Request) {
 	var req fileUploadCompleteRequest
-	if !web.DecodeJSONBody(w, r, &req) {
+	if !web.DecodeJSONBody(w, r, &req, 0) {
 		return
 	}
-	authedUser, ok := authz.DefaultRuntime.CurrentAuthUser(r)
-	if !ok {
-		web.WriteUnauthorized(w)
-		return
-	}
+	authedUser := web.MustUser(r)
 	name, ok := web.RequireAccessibleInstanceNameByName(w, authedUser, req.Instance)
 	if !ok {
 		return
@@ -1478,7 +1420,7 @@ func HandleApiFileUploadComplete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	session, ok := acquireUploadSessionForChunk(req.UploadID)
+	session, ok := acquireUploadSessionCommon(req.UploadID, true, uploadSessionCanceled)
 	if !ok {
 		web.WriteAPIError(w, http.StatusNotFound, msg.UploadSessionNotFound, nil)
 		return
@@ -1505,14 +1447,10 @@ func HandleApiFileUploadComplete(w http.ResponseWriter, r *http.Request) {
 
 func HandleApiFileUploadAbort(w http.ResponseWriter, r *http.Request) {
 	var req fileUploadAbortRequest
-	if !web.DecodeJSONBody(w, r, &req) {
+	if !web.DecodeJSONBody(w, r, &req, 0) {
 		return
 	}
-	authedUser, ok := authz.DefaultRuntime.CurrentAuthUser(r)
-	if !ok {
-		web.WriteUnauthorized(w)
-		return
-	}
+	authedUser := web.MustUser(r)
 	name, ok := web.RequireAccessibleInstanceNameByName(w, authedUser, req.Instance)
 	if !ok {
 		return
@@ -1523,56 +1461,30 @@ func HandleApiFileUploadAbort(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Mark session canceled and cleanup temp file when possible.
-	now := time.Now()
-	var cleanupPath string
-	var shouldRemove bool
-
-	uploads.mu.Lock()
-	session, ok := uploads.sessions[req.UploadID]
-	if ok && session != nil {
-		if session.Scope != uploadScopeInstanceFile {
-			uploads.mu.Unlock()
-			web.WriteAPIError(w, http.StatusBadRequest, msg.UploadSessionInstanceMismatch, nil)
-			return
-		}
-		if session.InstanceName != name {
-			uploads.mu.Unlock()
+	// 会话身份不可变, 先在锁外校验; 完成中的会话交由 cancelUploadSession 的校验回调拒绝.
+	if session, exists := loadUploadSession(req.UploadID); exists {
+		if session.Scope != uploadScopeInstanceFile || session.InstanceName != name {
 			web.WriteAPIError(w, http.StatusBadRequest, msg.UploadSessionInstanceMismatch, nil)
 			return
 		}
 		if strings.TrimSpace(session.OwnerUser) != strings.TrimSpace(authedUser.User) {
-			uploads.mu.Unlock()
 			web.WriteAPIError(w, http.StatusForbidden, msg.UploadSessionForbidden, nil)
 			return
 		}
-		if session.Status == uploadSessionCommitted {
-			session.LastChunkAt = now
-			uploads.mu.Unlock()
-			web.WriteOK(w, map[string]bool{"ok": true})
-			return
-		}
-		if session.Status == uploadSessionCompleting {
-			session.LastChunkAt = now
-			uploads.mu.Unlock()
-			web.WriteAPIError(w, http.StatusConflict, msg.UploadFinalizingRetryLater, nil)
-			return
-		}
-		session.CancelRequested = true
-		session.Status = uploadSessionCanceled
-		session.LastChunkAt = now
-		signalUploadCompletionLocked(session)
-		if atomic.LoadInt32(&session.ActiveRequests) == 0 {
-			delete(uploads.sessions, req.UploadID)
-			cleanupPath = session.CleanupPath
-			shouldRemove = true
-		}
 	}
-	uploads.mu.Unlock()
-
-	if shouldRemove && cleanupPath != "" {
+	cleanupPath, _, err := cancelUploadSession(req.UploadID, func(session *fileUploadSession) error {
+		if session.Status == uploadSessionCompleting {
+			session.LastChunkAt = time.Now()
+			return errors.New(msg.UploadFinalizingRetryLater)
+		}
+		return nil
+	})
+	if err != nil {
+		web.WriteAPIError(w, http.StatusConflict, err.Error(), err)
+		return
+	}
+	if cleanupPath != "" {
 		_ = file.RemoveRegisteredTempPath(cleanupPath)
 	}
-
 	web.WriteOK(w, map[string]bool{"ok": true})
 }

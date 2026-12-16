@@ -1,7 +1,7 @@
 import { mainModalOverlay } from "../ui.js";
 import { closeAnimatedModal, openAnimatedModal } from '../utils/utils.js';
-import { logStore } from '../store/logStore.js';
-import { instanceStatusStore } from '../store/instanceStatusStore.js';
+import logStore from '../store/logStore.js';
+import instanceStatusStore from '../store/instanceStatusStore.js';
 import { clearLogs } from '../api/log.js';
 import { showAlert, showConfirm } from './dialog.js';
 

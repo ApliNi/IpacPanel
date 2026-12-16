@@ -83,6 +83,14 @@ type DaemonInstance struct {
 	Mu                 sync.Mutex
 }
 
+// aliasOrInstanceName 返回运行时别名, 为空时回退实例名.
+func aliasOrInstanceName(alias string, name string) string {
+	if alias != "" {
+		return alias
+	}
+	return name
+}
+
 func instanceLifecycle(state instanceState) string {
 	switch state {
 	case instanceRunning:
@@ -285,7 +293,6 @@ func (ins *DaemonInstance) Start(outputCh chan<- ipc.Response, eventCh chan<- ip
 	ins.Runtime = ipc.InstanceRuntimeState{
 		InstanceName: ins.Name,
 		RuntimeAlias: "",
-		Lifecycle:    ipc.InstanceLifecycleRunning,
 		RuntimeCode:  ipc.RuntimeCodeRunning,
 		PID:          pid,
 		StartTime:    time.Now(),
@@ -390,7 +397,6 @@ func (ins *DaemonInstance) Stop(force bool, runtimeCode int) {
 	}
 	ins.State = instanceStopping
 	ins.skipCleanup = force
-	ins.Runtime.Lifecycle = ipc.InstanceLifecycleStopping
 	if runtimeCode == ipc.RuntimeCodeUnknown && force {
 		ins.Runtime.RuntimeCode = ipc.RuntimeCodeManualKill
 	} else if runtimeCode == ipc.RuntimeCodeUnknown {
@@ -468,7 +474,6 @@ func (ins *DaemonInstance) MarkStopping(runtimeCode int) {
 	}
 	if ins.State == instanceRunning {
 		ins.State = instanceStopping
-		ins.Runtime.Lifecycle = ipc.InstanceLifecycleStopping
 	}
 }
 
@@ -486,10 +491,6 @@ func (ins *DaemonInstance) markRuntimeCodeLocked(runtimeCode int) {
 		ins.Runtime.InstanceName = ins.Name
 	}
 	ins.Runtime.RuntimeCode = runtimeCode
-}
-
-func (ins *DaemonInstance) Kill() {
-	ins.Stop(true, ipc.RuntimeCodeManualKill)
 }
 
 func (ins *DaemonInstance) WriteStdin(data []byte) error {
@@ -601,10 +602,7 @@ func (ins *DaemonInstance) finishProcessExit(proxy *terminal.Proxy, cmd *exec.Cm
 	eventCh := ins.EventCh
 	runtimeID := ins.runtimeID
 	if runtimeID == "" {
-		runtimeID = ins.Runtime.RuntimeAlias
-	}
-	if runtimeID == "" {
-		runtimeID = ins.Runtime.InstanceName
+		runtimeID = aliasOrInstanceName(ins.Runtime.RuntimeAlias, ins.Runtime.InstanceName)
 	}
 	cleanupArgv := slices.Clone(ins.CleanupCommandArgv)
 	cleanupPath := ins.Path
@@ -664,14 +662,14 @@ func (ins *DaemonInstance) runCleanupCommand(path string, argv []string, outputC
 	}
 	cmd, err := terminal.BuildCommand(path, argv)
 	if err != nil {
-		ins.sendCleanupMessage(eventCh, runtimeID, cleanupMessageBuildFailed, err.Error())
+		ins.sendCleanupMessage(eventCh, runtimeID, ipc.CleanupMessageBuildFailed, err.Error())
 		return
 	}
 	terminal.PreventConsoleInheritance(cmd)
 	processTree, err := terminal.NewProcessTree()
 	if err != nil {
 		if terminal.IsProcessTreeRequired() {
-			ins.sendCleanupMessage(eventCh, runtimeID, cleanupMessageStartFailed, err.Error())
+			ins.sendCleanupMessage(eventCh, runtimeID, ipc.CleanupMessageStartFailed, err.Error())
 			return
 		}
 		log.Printf("instance %s cleanup process tree unavailable: %v", runtimeID, err)
@@ -684,7 +682,7 @@ func (ins *DaemonInstance) runCleanupCommand(path string, argv []string, outputC
 		if processTree != nil {
 			_ = processTree.Close()
 		}
-		ins.sendCleanupMessage(eventCh, runtimeID, cleanupMessageStdoutFailed, err.Error())
+		ins.sendCleanupMessage(eventCh, runtimeID, ipc.CleanupMessageStdoutFailed, err.Error())
 		return
 	}
 	stderr, err := cmd.StderrPipe()
@@ -693,7 +691,7 @@ func (ins *DaemonInstance) runCleanupCommand(path string, argv []string, outputC
 		if processTree != nil {
 			_ = processTree.Close()
 		}
-		ins.sendCleanupMessage(eventCh, runtimeID, cleanupMessageStderrFailed, err.Error())
+		ins.sendCleanupMessage(eventCh, runtimeID, ipc.CleanupMessageStderrFailed, err.Error())
 		return
 	}
 	if err := cmd.Start(); err != nil {
@@ -702,7 +700,7 @@ func (ins *DaemonInstance) runCleanupCommand(path string, argv []string, outputC
 		if processTree != nil {
 			_ = processTree.Close()
 		}
-		ins.sendCleanupMessage(eventCh, runtimeID, cleanupMessageStartFailed, err.Error())
+		ins.sendCleanupMessage(eventCh, runtimeID, ipc.CleanupMessageStartFailed, err.Error())
 		return
 	}
 	if processTree != nil {
@@ -719,7 +717,7 @@ func (ins *DaemonInstance) runCleanupCommand(path string, argv []string, outputC
 					_ = stderr.Close()
 					_ = cmd.Process.Kill()
 					_ = cmd.Wait()
-					ins.sendCleanupMessage(eventCh, runtimeID, cleanupMessageStartFailed, err.Error())
+					ins.sendCleanupMessage(eventCh, runtimeID, ipc.CleanupMessageStartFailed, err.Error())
 					return
 				}
 				log.Printf("instance %s cleanup process tree unavailable: %v", runtimeID, err)
@@ -739,14 +737,14 @@ func (ins *DaemonInstance) runCleanupCommand(path string, argv []string, outputC
 	wg.Add(2)
 	go ins.copyCleanupOutput(&wg, outputCh, runtimeID, stdout)
 	go ins.copyCleanupOutput(&wg, outputCh, runtimeID, stderr)
-	ins.sendCleanupMessage(eventCh, runtimeID, cleanupMessageStarted)
+	ins.sendCleanupMessage(eventCh, runtimeID, ipc.CleanupMessageStarted)
 	waitErr := cmd.Wait()
 	cleanupProcessTree(runtimeID, processTree, "cleanup command exit")
 	wg.Wait()
 	if waitErr != nil {
-		ins.sendCleanupMessage(eventCh, runtimeID, cleanupMessageExited, waitErr.Error())
+		ins.sendCleanupMessage(eventCh, runtimeID, ipc.CleanupMessageExited, waitErr.Error())
 	} else {
-		ins.sendCleanupMessage(eventCh, runtimeID, cleanupMessageCompleted)
+		ins.sendCleanupMessage(eventCh, runtimeID, ipc.CleanupMessageCompleted)
 	}
 }
 
@@ -766,16 +764,6 @@ func (ins *DaemonInstance) copyCleanupOutput(wg *sync.WaitGroup, outputCh chan<-
 		}
 	}
 }
-
-const (
-	cleanupMessageBuildFailed  = "cleanup_command.build_failed"
-	cleanupMessageStdoutFailed = "cleanup_command.stdout_failed"
-	cleanupMessageStderrFailed = "cleanup_command.stderr_failed"
-	cleanupMessageStartFailed  = "cleanup_command.start_failed"
-	cleanupMessageStarted      = "cleanup_command.started"
-	cleanupMessageExited       = "cleanup_command.exited"
-	cleanupMessageCompleted    = "cleanup_command.completed"
-)
 
 func (ins *DaemonInstance) sendCleanupMessage(eventCh chan<- ipc.Response, runtimeID string, placeholder string, args ...string) {
 	if eventCh == nil || runtimeID == "" || strings.TrimSpace(placeholder) == "" {
@@ -815,10 +803,7 @@ func (ins *DaemonInstance) finishCleanupExit(proxySeq uint64, runtime ipc.Instan
 	eventCh := ins.EventCh
 	runtimeID := ins.runtimeID
 	if runtimeID == "" {
-		runtimeID = runtime.RuntimeAlias
-	}
-	if runtimeID == "" {
-		runtimeID = runtime.InstanceName
+		runtimeID = aliasOrInstanceName(runtime.RuntimeAlias, runtime.InstanceName)
 	}
 	ins.Mu.Unlock()
 	if cleanupTree != nil {
@@ -850,10 +835,7 @@ func runtimeEventInstanceName(resp ipc.Response) string {
 	if resp.State == nil {
 		return ""
 	}
-	if resp.State.RuntimeAlias != "" {
-		return resp.State.RuntimeAlias
-	}
-	return resp.State.InstanceName
+	return aliasOrInstanceName(resp.State.RuntimeAlias, resp.State.InstanceName)
 }
 
 func (ins *DaemonInstance) Shutdown() {

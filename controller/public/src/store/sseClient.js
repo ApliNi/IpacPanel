@@ -12,7 +12,7 @@ let connected = false;
 
 const listeners = new Map();
 
-const getReconnectDelay = (attempt) => {
+export const getReconnectDelay = (attempt) => {
 	const safeAttempt = Math.max(0, Number(attempt) || 0);
 	const rawDelay = Math.min(RECONNECT_MAX_DELAY_MS, RECONNECT_BASE_DELAY_MS * (2 ** Math.max(0, safeAttempt - 1)));
 	const jitterFactor = 1 + ((Math.random() * 2 - 1) * RECONNECT_JITTER_RATIO);
@@ -31,7 +31,7 @@ const emit = (eventType, payload, rawEvent = null) => {
 	}
 };
 
-export const on = (eventType, handler) => {
+const on = (eventType, handler) => {
 	const type = String(eventType || '').trim();
 	if (!type || typeof handler !== 'function') {
 		return () => {};
@@ -43,7 +43,7 @@ export const on = (eventType, handler) => {
 	return () => off(type, handler);
 };
 
-export const off = (eventType, handler) => {
+const off = (eventType, handler) => {
 	const type = String(eventType || '').trim();
 	const set = listeners.get(type);
 	if (!set) return;
@@ -51,26 +51,6 @@ export const off = (eventType, handler) => {
 	if (set.size === 0) {
 		listeners.delete(type);
 	}
-};
-
-export const subscribe = (handlersOrType, optionalHandler) => {
-	if (typeof handlersOrType === 'string' && typeof optionalHandler === 'function') {
-		return on(handlersOrType, optionalHandler);
-	}
-	if (handlersOrType && typeof handlersOrType === 'object') {
-		const unsubs = [];
-		for (const [type, handler] of Object.entries(handlersOrType)) {
-			if (typeof handler === 'function') {
-				unsubs.push(on(type, handler));
-			}
-		}
-		return () => {
-			for (const unsub of unsubs) {
-				unsub();
-			}
-		};
-	}
-	return () => {};
 };
 
 const stopSource = () => {
@@ -185,7 +165,7 @@ const stopAll = () => {
 	stopSource();
 };
 
-export const start = () => {
+const start = () => {
 	refCount += 1;
 	if (refCount === 1) {
 		if (reconnectTimer) {
@@ -197,7 +177,7 @@ export const start = () => {
 	return () => stop();
 };
 
-export const stop = () => {
+const stop = () => {
 	if (refCount > 0) {
 		refCount -= 1;
 	}
@@ -210,7 +190,7 @@ export const stop = () => {
 	}
 };
 
-export const reconnect = (delay = null) => {
+const reconnect = (delay = null) => {
 	if (refCount <= 0) return;
 	if (reconnectTimer) {
 		clearTimeout(reconnectTimer);
@@ -224,16 +204,12 @@ export const reconnect = (delay = null) => {
 	}
 };
 
-export const isConnected = () => connected;
+const isConnected = () => connected;
 
-export const sseClient = {
+export default {
 	start,
 	stop,
 	reconnect,
 	on,
-	off,
-	subscribe,
 	isConnected,
 };
-
-export default sseClient;

@@ -78,3 +78,65 @@ func BenchmarkHeaderEncodeZeroAllocs(b *testing.B) {
 		conn.writeHeaderBuf(h)
 	}
 }
+func TestControlFrameRoundTrip(t *testing.T) {
+	var fromClient, fromServer bytes.Buffer
+	serverConn := NewConn(&fromClient, &fromServer, nil)
+	clientConn := NewConn(&fromServer, &fromClient, nil)
+
+	if err := clientConn.WriteControlRequest(&Request{Type: "list_instances", Instance: "demo"}); err != nil {
+		t.Fatal(err)
+	}
+	req, err := serverConn.ReadRequest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req.Type != "list_instances" || req.Instance != "demo" {
+		t.Fatalf("unexpected request: %+v", req)
+	}
+
+	resp := NewResponse("ok", "demo", []byte("body"), "")
+	if err := serverConn.WriteControlResponse(resp, true); err != nil {
+		t.Fatal(err)
+	}
+	header, err := clientConn.ReadHeader()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := clientConn.ReadResponse(header.PayloadLen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Type != "ok" || got.Instance != "demo" || got.Error != "" || string(got.Body) != "body" {
+		t.Fatalf("unexpected response: %+v body=%q", got, got.Body)
+	}
+
+	event := NewResponse("instance_exited", "demo", nil, "")
+	if err := serverConn.WriteEvent(event, true); err != nil {
+		t.Fatal(err)
+	}
+	header, err = clientConn.ReadHeader()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotEvent, err := clientConn.ReadResponse(header.PayloadLen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotEvent.Type != "instance_exited" {
+		t.Fatalf("unexpected event: %+v", gotEvent)
+	}
+
+	var stdinWire bytes.Buffer
+	stdinReader := NewConn(&stdinWire, nil, nil)
+	stdinWriter := NewConn(nil, &stdinWire, nil)
+	if err := stdinWriter.WriteInstanceInput("demo", []byte("ls\n")); err != nil {
+		t.Fatal(err)
+	}
+	stdinReq, err := stdinReader.ReadRequest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stdinReq.Type != RequestInputStdin || stdinReq.Instance != "demo" || string(stdinReq.Body) != "ls\n" || stdinReq.BodyLen != 3 {
+		t.Fatalf("unexpected stdin request: %+v body=%q", stdinReq, stdinReq.Body)
+	}
+}

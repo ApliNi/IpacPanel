@@ -3,7 +3,6 @@ package instancefs
 import (
 	"IpacPanel/controller/src/atomic/file"
 	"IpacPanel/controller/src/compat"
-	daemoncompat "IpacPanel/daemon/compat"
 	"IpacPanel/controller/src/msg"
 	"context"
 	"errors"
@@ -13,19 +12,24 @@ import (
 	"strings"
 )
 
-func OpenAtomicTempFileWithinRoot(rootPath string, targetPath string, mode os.FileMode) (*os.File, string, error) {
+func prepareAtomicTarget(rootPath string, targetPath string) error {
 	targetPath = strings.TrimSpace(targetPath)
 	if targetPath == "" {
-		return nil, "", errors.New(msg.TargetPathEmpty)
+		return errors.New(msg.TargetPathEmpty)
 	}
 	if err := EnsurePathComponentsWithinRoot(rootPath, targetPath, false); err != nil {
-		return nil, "", err
+		return err
 	}
 	dir := filepath.Dir(targetPath)
 	if dir == "" {
 		dir = "."
 	}
-	if err := EnsureDirectoryStepwise(rootPath, dir, 0755); err != nil {
+	return EnsureDirectoryStepwise(rootPath, dir, 0755)
+}
+
+func OpenAtomicTempFileWithinRoot(rootPath string, targetPath string, mode os.FileMode) (*os.File, string, error) {
+	targetPath = strings.TrimSpace(targetPath)
+	if err := prepareAtomicTarget(rootPath, targetPath); err != nil {
 		return nil, "", err
 	}
 	tmp, tmpPath, err := file.OpenTempForTarget(targetPath, mode)
@@ -40,40 +44,52 @@ func OpenAtomicTempFileWithinRoot(rootPath string, targetPath string, mode os.Fi
 	return tmp, tmpPath, nil
 }
 
-func CommitAtomicTempFileWithinRoot(rootPath string, tempPath string, targetPath string, overwrite bool) error {
+func checkAtomicTarget(rootPath string, tempPath string, targetPath string) (os.FileInfo, error) {
 	tempPath = strings.TrimSpace(tempPath)
 	targetPath = strings.TrimSpace(targetPath)
 	if tempPath == "" || targetPath == "" {
-		return errors.New(msg.TempPathAndTargetPathRequired)
+		return nil, errors.New(msg.TempPathAndTargetPathRequired)
 	}
 	if err := EnsurePathComponentsWithinRoot(rootPath, tempPath, true); err != nil {
-		return err
+		return nil, err
 	}
 	if err := EnsurePathComponentsWithinRoot(rootPath, targetPath, false); err != nil {
-		return err
+		return nil, err
 	}
 	if info, err := os.Lstat(targetPath); err == nil {
 		if info.Mode()&os.ModeSymlink != 0 {
-			return ErrPathOutsideInstanceRoot
+			return nil, ErrPathOutsideInstanceRoot
 		}
 		if info.IsDir() {
-			return ErrUploadTargetIsDirectory
+			return nil, ErrUploadTargetIsDirectory
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
+		return nil, err
 	}
-	tempInfo, err := os.Lstat(tempPath)
+	return os.Lstat(tempPath)
+}
+
+// CommitAtomicTempFileWithinRoot renames a prepared temp file onto its target within root.
+// committed reports whether the rename already took effect, so callers can keep state that
+// reflects the on-disk result even when a later verification step fails.
+func CommitAtomicTempFileWithinRoot(rootPath string, tempPath string, targetPath string, overwrite bool) (bool, error) {
+	tempPath = strings.TrimSpace(tempPath)
+	targetPath = strings.TrimSpace(targetPath)
+	tempInfo, err := checkAtomicTarget(rootPath, tempPath, targetPath)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err := file.CommitTemp(tempPath, targetPath, overwrite, false); err != nil {
-		return err
+		return false, err
 	}
 	if err := EnsurePathComponentsWithinRoot(rootPath, targetPath, true); err != nil {
 		_ = removeCommittedFileIfSame(targetPath, tempInfo)
-		return err
+		return false, err
 	}
-	return file.SyncDir(filepath.Dir(targetPath))
+	if err := file.SyncDir(filepath.Dir(targetPath)); err != nil {
+		return true, err
+	}
+	return true, nil
 }
 
 func removeCommittedFileIfSame(targetPath string, committedInfo os.FileInfo) error {
@@ -154,37 +170,7 @@ func OpenExistingFileSafe(rootPath string, srcPath string) (*os.File, os.FileInf
 }
 
 func CopyFileAtomicWithinRoot(rootPath string, srcPath string, dstPath string, mode os.FileMode, overwrite bool) error {
-	tmp, tmpPath, err := OpenAtomicTempFileWithinRoot(rootPath, dstPath, mode)
-	if err != nil {
-		return err
-	}
-	committed := false
-	defer func() {
-		_ = tmp.Close()
-		if !committed {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	src, err := openSourceFileSafe(rootPath, srcPath)
-	if err != nil {
-		return err
-	}
-	defer src.Close()
-	if _, err := io.Copy(tmp, src); err != nil {
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := CommitAtomicTempFileWithinRoot(rootPath, tmpPath, dstPath, overwrite); err != nil {
-		return err
-	}
-	committed = true
-	return nil
+	return CopyFileAtomicWithinRootContext(context.Background(), rootPath, srcPath, dstPath, mode, overwrite)
 }
 
 func CopyFileAtomicWithinRootContext(ctx context.Context, rootPath string, srcPath string, dstPath string, mode os.FileMode, overwrite bool) error {
@@ -209,37 +195,8 @@ func CopyFileAtomicWithinRootContext(ctx context.Context, rootPath string, srcPa
 	}
 	defer src.Close()
 
-	buf := make([]byte, 1024*1024)
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		n, readErr := src.Read(buf)
-		if n > 0 {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			written := 0
-			for written < n {
-				if err := ctx.Err(); err != nil {
-					return err
-				}
-				wn, writeErr := tmp.Write(buf[written:n])
-				if writeErr != nil {
-					return writeErr
-				}
-				if wn == 0 {
-					return io.ErrShortWrite
-				}
-				written += wn
-			}
-		}
-		if readErr != nil {
-			if errors.Is(readErr, io.EOF) {
-				break
-			}
-			return readErr
-		}
+	if _, err := copyWithContext(ctx, tmp, src, make([]byte, 1024*1024)); err != nil {
+		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -253,11 +210,50 @@ func CopyFileAtomicWithinRootContext(ctx context.Context, rootPath string, srcPa
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := CommitAtomicTempFileWithinRoot(rootPath, tmpPath, dstPath, overwrite); err != nil {
+	if _, err := CommitAtomicTempFileWithinRoot(rootPath, tmpPath, dstPath, overwrite); err != nil {
 		return err
 	}
 	committed = true
 	return nil
+}
+
+func copyWithContext(ctx context.Context, dst io.Writer, src io.Reader, buf []byte) (int64, error) {
+	if len(buf) == 0 {
+		buf = make([]byte, 1024*1024)
+	}
+	var total int64
+	for {
+		if err := ctx.Err(); err != nil {
+			return total, err
+		}
+		n, readErr := src.Read(buf)
+		if n > 0 {
+			if err := ctx.Err(); err != nil {
+				return total, err
+			}
+			written := 0
+			for written < n {
+				if err := ctx.Err(); err != nil {
+					return total, err
+				}
+				wn, writeErr := dst.Write(buf[written:n])
+				if writeErr != nil {
+					return total, writeErr
+				}
+				if wn == 0 {
+					return total, io.ErrShortWrite
+				}
+				written += wn
+				total += int64(wn)
+			}
+		}
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				return total, nil
+			}
+			return total, readErr
+		}
+	}
 }
 
 func RenameFileOnlyWithinRoot(rootPath string, srcPath string, dstPath string, overwrite bool) error {
@@ -291,19 +287,8 @@ func RenameFileOnlyWithinRoot(rootPath string, srcPath string, dstPath string, o
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if overwrite {
-		if err := daemoncompat.ReplaceFileAtomic(srcPath, dstPath); err != nil {
-			if !errors.Is(err, os.ErrNotExist) {
-				return err
-			}
-			if renameErr := compat.RenameNoReplace(srcPath, dstPath); renameErr != nil {
-				return renameErr
-			}
-		}
-	} else {
-		if err := compat.RenameNoReplace(srcPath, dstPath); err != nil {
-			return err
-		}
+	if err := compat.RenameReplaceOrNew(srcPath, dstPath, overwrite); err != nil {
+		return err
 	}
 	if err := file.SyncDir(filepath.Dir(dstPath)); err != nil {
 		return err
@@ -335,5 +320,6 @@ func WriteFileAtomicWithinRoot(rootPath string, targetPath string, data []byte, 
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return CommitAtomicTempFileWithinRoot(rootPath, tmpPath, targetPath, overwrite)
+	_, commitErr := CommitAtomicTempFileWithinRoot(rootPath, tmpPath, targetPath, overwrite)
+	return commitErr
 }

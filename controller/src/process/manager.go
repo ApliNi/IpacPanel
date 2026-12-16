@@ -81,11 +81,7 @@ func RestoreDaemonRuntimeStates(states []ipc.InstanceRuntimeState) {
 	}
 
 	cfg.ManagerMu.Lock()
-	processes := make(map[string]*InstanceProcess, len(InstanceProcesses))
 	for name, sp := range InstanceProcesses {
-		processes[name] = sp
-	}
-	for name, sp := range processes {
 		if sp == nil {
 			continue
 		}
@@ -101,14 +97,10 @@ func RestoreDaemonRuntimeStates(states []ipc.InstanceRuntimeState) {
 		sp.RestartCount = state.RestartCount
 		sp.ActiveTerminalMode = cfg.NormalizeTerminalMode(state.Terminal)
 		sp.resetPTYAlternateScreenStateLocked()
-		runtimeAlias := state.RuntimeAlias
-		if runtimeAlias == "" {
-			runtimeAlias = state.InstanceName
-		}
-		RegisterInstanceProcessAliasLocked(runtimeAlias, sp)
+		RegisterInstanceProcessAliasLocked(aliasOrInstanceName(state.RuntimeAlias, state.InstanceName), sp)
 		switch state.Lifecycle {
 		case ipc.InstanceLifecycleRunning:
-			sp.enterRunningStateLocked()
+			sp.setStateLocked(processStateRunning)
 		case ipc.InstanceLifecycleStopping, ipc.InstanceLifecycleCleaning:
 			sp.setStateLocked(processStateStopping)
 		default:

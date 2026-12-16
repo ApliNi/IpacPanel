@@ -1,5 +1,6 @@
 import { fetchLogs } from '../api/log.js';
-import { sseClient } from './sseClient.js';
+import sseClient from './sseClient.js';
+import { createStoreBase } from './storeBase.js';
 
 // 与后端 logbuf 缓冲容量保持一致的本地保留上限.
 const MAX_LOCAL_LOG_ENTRIES = 2000;
@@ -81,9 +82,6 @@ const mergeSortedEntries = (a, b) => {
 	return result;
 };
 
-const listeners = new Set();
-const readyWaiters = new Set();
-
 const storeState = {
 	count: 0,
 	errorCount: 0,
@@ -130,20 +128,11 @@ const updateSnapshot = () => {
 	snapshotDirty = false;
 };
 
-const emit = () => {
-	const snapshot = getSnapshot();
-	if (snapshot.ready && readyWaiters.size > 0) {
-		readyWaiters.forEach((waiter) => waiter.resolve(snapshot));
-		readyWaiters.clear();
-	}
-	listeners.forEach((listener) => {
-		try {
-			listener(snapshot);
-		} catch (error) {
-			console.error('[SSE] 运行日志订阅回调失败:', error);
-		}
-	});
-};
+const base = createStoreBase({
+	getSnapshot: () => getSnapshot(),
+	start: () => start(),
+	label: '[SSE] 运行日志订阅回调失败:',
+});
 
 const scheduleEmit = () => {
 	if (emitTimer !== null) {
@@ -163,43 +152,19 @@ const flushEmit = () => {
 	if (snapshotDirty) {
 		updateSnapshot();
 	}
-	emit();
+	base.emit();
 };
 
-const rejectReadyWaiters = (error) => {
-	readyWaiters.forEach((waiter) => waiter.reject(error));
-	readyWaiters.clear();
-};
-
-export const getSnapshot = () => {
+const getSnapshot = () => {
 	if (snapshotDirty) {
 		updateSnapshot();
 	}
 	return cachedSnapshot;
 };
 
-export const hasErrors = () => {
+const hasErrors = () => {
 	const snapshot = getSnapshot();
 	return snapshot.errorEntries.length > 0 || snapshot.errorCount > 0;
-};
-
-export const subscribe = (listener) => {
-	if (typeof listener !== 'function') {
-		return () => {};
-	}
-	listeners.add(listener);
-	listener(getSnapshot());
-	return () => listeners.delete(listener);
-};
-
-export const waitForReady = () => {
-	if (storeState.ready) {
-		return Promise.resolve(getSnapshot());
-	}
-	start();
-	return new Promise((resolve, reject) => {
-		readyWaiters.add({ resolve, reject });
-	});
 };
 
 // applyLogCount 处理服务端推送的日志计数; 维护 count 与 error_count, 不拉取条目.
@@ -277,7 +242,7 @@ const applyLogEntry = (payload) => {
 };
 
 // loadAll 全量拉取服务端缓冲条目, 在打开 LOG 卡片时调用.
-export const loadAll = async () => {
+const loadAll = async () => {
 	const result = await fetchLogs({ limit: MAX_LOCAL_LOG_ENTRIES * 2 });
 	if (!result.ok) {
 		throw new Error(result.error || '获取运行日志失败');
@@ -337,17 +302,17 @@ sseClient.on('log_entry', (payload) => {
 
 sseClient.on('auth_required', () => {
 	if (!storeState.started) return;
-	rejectReadyWaiters(new Error('需要身份验证'));
+	base.rejectReadyWaiters(new Error('需要身份验证'));
 	stop();
 });
 
-export const start = () => {
+const start = () => {
 	if (storeState.started) return;
 	storeState.started = true;
 	sseClient.start();
 };
 
-export const stop = () => {
+const stop = () => {
 	if (!storeState.started) return;
 	storeState.started = false;
 	sseClient.stop();
@@ -363,13 +328,13 @@ export const stop = () => {
 	infoRingBuffer.clear();
 	entriesDirty = true;
 	snapshotDirty = true;
-	rejectReadyWaiters(new Error('运行日志流已停止'));
+	base.rejectReadyWaiters(new Error('运行日志流已停止'));
 	updateSnapshot();
-	emit();
+	base.emit();
 };
 
 // resetLocal 清空本地条目视图并将计数归零 (服务端已清空).
-export const resetLocal = () => {
+const resetLocal = () => {
 	if (emitTimer !== null) {
 		clearTimeout(emitTimer);
 		emitTimer = null;
@@ -381,18 +346,15 @@ export const resetLocal = () => {
 	entriesDirty = true;
 	snapshotDirty = true;
 	updateSnapshot();
-	emit();
+	base.emit();
 };
 
-export const logStore = {
+export default {
 	start,
-	stop,
-	subscribe,
+	subscribe: base.subscribe,
 	getSnapshot,
-	waitForReady,
+	waitForReady: base.waitForReady,
 	loadAll,
 	resetLocal,
 	hasErrors,
 };
-
-export default logStore;

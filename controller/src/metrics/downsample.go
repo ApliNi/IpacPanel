@@ -97,7 +97,7 @@ func downsampleSamplesByIndex(samples []Sample, maxPoints int) []Sample {
 	result := make([]Sample, 0, maxPoints)
 	lastIndex := -1
 	for i := range maxPoints {
-		index := int(mathRound(float64(i) * step))
+		index := int(math.Round(float64(i) * step))
 		if index <= lastIndex {
 			index = lastIndex + 1
 		}
@@ -113,13 +113,6 @@ func downsampleSamplesByIndex(samples []Sample, maxPoints int) []Sample {
 func beginningOfLocalDay(t time.Time) time.Time {
 	local := t.In(time.Local)
 	return time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, time.Local)
-}
-
-func mathRound(value float64) int64 {
-	if value < 0 {
-		return int64(value - 0.5)
-	}
-	return int64(value + 0.5)
 }
 
 func bytesPerSecond(current uint64, previous uint64, seconds float64) uint64 {

@@ -1,4 +1,4 @@
-import { authedFetch, createHttpError, getErrorMessage, parseJsonData, withApiFallback } from './core.js';
+import { authedFetch, createHttpError, getErrorMessage, parseJsonData, withApiResult } from './core.js';
 
 export const getLoginPow = async () => {
 	try {
@@ -25,7 +25,7 @@ export const getLoginPow = async () => {
 };
 
 export const resetToken = async () => {
-	return await withApiFallback(async () => {
+	return await withApiResult(async () => {
 		const res = await authedFetch('/api/auth/reset', {
 			method: 'POST',
 		});
@@ -35,7 +35,7 @@ export const resetToken = async () => {
 };
 
 export const logout = async () => {
-	return await withApiFallback(async () => {
+	return await withApiResult(async () => {
 		const res = await authedFetch('/api/auth/logout', {
 			method: 'POST',
 			suppressUnauthorizedEvent: true,

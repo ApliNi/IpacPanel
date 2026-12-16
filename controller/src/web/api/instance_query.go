@@ -2,7 +2,6 @@ package api
 
 import (
 	web "IpacPanel/controller/src/web"
-	"IpacPanel/controller/src/web/authz"
 
 	cfg "IpacPanel/controller/src/config"
 
@@ -15,33 +14,19 @@ type instanceGetRequest struct {
 
 func HandleApiInstanceGet(w http.ResponseWriter, r *http.Request) {
 	var req instanceGetRequest
-	if !web.DecodeJSONBody(w, r, &req) {
+	if !web.DecodeJSONBody(w, r, &req, 0) {
 		return
 	}
-	authedUser, ok := authz.DefaultRuntime.CurrentAuthUser(r)
-	if !ok {
-		web.WriteUnauthorized(w)
-		return
-	}
+	authedUser := web.MustUser(r)
 	sp, ok := web.RequireInstanceProcessByName(w, authedUser, req.Instance)
 	if !ok {
 		return
 	}
 
-	status := sp.StatusSnapshot()
+	status := sp.StatusProjection()
 	ins := sp.InstanceSnapshot()
 	web.WriteOK(w, instanceDetailResponse{
-		instanceListItem: instanceListItem{
-			Name:           status.Name,
-			Group:          status.Group,
-			Running:        status.Running,
-			Updating:       status.Updating,
-			Restarting:     status.Restarting,
-			StartTime:      status.StartTime,
-			RestartCount:   status.RestartCount,
-			Terminal:       cfg.NormalizeTerminalMode(ins.Terminal),
-			ActiveTerminal: status.ActiveTerminal,
-		},
+		instanceListItem:         newInstanceListItem(status),
 		Path:                     ins.Path,
 		Command:                  ins.Command,
 		AccessLinks:              ins.AccessLinks,

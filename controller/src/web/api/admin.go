@@ -68,7 +68,7 @@ func countAdminUsers(users []cfg.AuthUser, skipIndex int) int {
 func buildInstanceAndGroupSet(instances []cfg.Instance) (map[string]struct{}, map[string]struct{}) {
 	instanceSet := make(map[string]struct{})
 	groupSet := make(map[string]struct{})
-	groupSet["UNGROUPED"] = struct{}{}
+	groupSet[cfg.UngroupedGroupLabel] = struct{}{}
 	for i := range instances {
 		name := strings.TrimSpace(instances[i].Name)
 		if name != "" {
@@ -97,7 +97,7 @@ func filterExisting(values []string, allowSet map[string]struct{}) []string {
 			out = append(out, v)
 		}
 	}
-	return cleanStringList(out)
+	return cfg.CleanStringList(out)
 }
 
 func filterExistingInstances(values []string, allowSet map[string]struct{}) []string {
@@ -109,15 +109,10 @@ func filterExistingGroups(values []string, allowSet map[string]struct{}) []strin
 }
 
 func HandleApiAdminUpdate(w http.ResponseWriter, r *http.Request) {
-	authedUser, ok := authz.DefaultRuntime.CurrentAuthUser(r)
-	if !ok {
-		web.WriteUnauthorized(w)
-		return
-	}
-	web.MarkRequestUser(w, authedUser.User)
+	authedUser := web.MustUser(r)
 
 	var req adminUserUpdateRequest
-	if !web.DecodeJSONBody(w, r, &req) {
+	if !web.DecodeJSONBody(w, r, &req, 0) {
 		return
 	}
 	oldName := strings.TrimSpace(req.User)
@@ -134,13 +129,13 @@ func HandleApiAdminUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := cfg.ValidateUserName(newName); err != nil {
-			writeUserNameValidationError(w, err)
+			web.WriteAPIError(w, http.StatusBadRequest, err.Error(), err)
 			return
 		}
 	}
 	newPass := strings.TrimSpace(req.Pass)
 	if err := cfg.ValidateUserPassword(newPass); err != nil {
-		writeUserPasswordValidationError(w, err)
+		web.WriteAPIError(w, http.StatusBadRequest, err.Error(), err)
 		return
 	}
 	newPerm := req.Perm
@@ -148,8 +143,7 @@ func HandleApiAdminUpdate(w http.ResponseWriter, r *http.Request) {
 	newPassHash := ""
 	if newPass != "" {
 		stored, err := cfg.HashPassword(newPass)
-		if err != nil {
-			web.WriteAPIError(w, http.StatusInternalServerError, msg.PasswordHashFailed, err)
+		if writeError(w, http.StatusInternalServerError, msg.PasswordHashFailed, err) {
 			return
 		}
 		newPassHash = stored
@@ -220,35 +214,25 @@ func HandleApiAdminUpdate(w http.ResponseWriter, r *http.Request) {
 	cfg.ManagerMu.Unlock()
 	if changed {
 		plan := cfg.MutationPlan{NextCfg: savedCfg}
-		plan.Publish = func() {
-			cfg.ManagerMu.Lock()
-			cfg.CurrentConfig = savedCfg
-			cfg.ManagerMu.Unlock()
-		}
+		plan.Publish = cfg.PublishCurrentConfig(savedCfg)
 		plan.AddPostCommit(msg.SyncUserRuntimeState, func() error {
 			disconnectUserWS(oldName)
 			if passwordChanged {
-				authz.DefaultRuntime.Sessions.RemoveUserToken(oldName)
+				authz.Sessions.RemoveUserToken(oldName)
 				if finalName != oldName {
-					authz.DefaultRuntime.Sessions.RemoveUserToken(finalName)
+					authz.Sessions.RemoveUserToken(finalName)
 					disconnectUserWS(finalName)
 				}
 				if authedUser.User == oldName || authedUser.User == finalName {
-					authz.DefaultRuntime.Cookies.ClearAuthCookie(w, r)
-					authz.DefaultRuntime.Cookies.ClearCSRFCookie(w, r)
+					authz.Cookies.ClearAuthCookie(w, r)
+					authz.Cookies.ClearCSRFCookie(w, r)
 				}
 			} else if finalName != oldName {
-				authz.DefaultRuntime.Sessions.RenameUserTokenOwner(oldName, finalName)
+				authz.Sessions.RenameUserTokenOwner(oldName, finalName)
 			}
 			return nil
 		})
-		if err := cfg.CommitMutationPlan(plan); err != nil {
-			web.WriteAPIError(w, http.StatusInternalServerError, msg.SaveConfigFailed, err)
-			return
-		}
-		result := cfg.RunMutationPostCommit(plan)
-		if !result.RuntimeSynced {
-			writeMutationRuntimeSyncError(w, http.StatusInternalServerError, msg.ConfigSavedRuntimeSyncFailed, result)
+		if !commitAndReport(w, plan) {
 			return
 		}
 	}
@@ -277,15 +261,8 @@ type adminUserCreateRequest struct {
 }
 
 func HandleApiAdminCreate(w http.ResponseWriter, r *http.Request) {
-	authedUser, ok := authz.DefaultRuntime.CurrentAuthUser(r)
-	if !ok {
-		web.WriteUnauthorized(w)
-		return
-	}
-	web.MarkRequestUser(w, authedUser.User)
-
 	var req adminUserCreateRequest
-	if !web.DecodeJSONBody(w, r, &req) {
+	if !web.DecodeJSONBody(w, r, &req, 0) {
 		return
 	}
 
@@ -295,7 +272,7 @@ func HandleApiAdminCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := cfg.ValidateUserName(username); err != nil {
-		writeUserNameValidationError(w, err)
+		web.WriteAPIError(w, http.StatusBadRequest, err.Error(), err)
 		return
 	}
 	pass := strings.TrimSpace(req.Pass)
@@ -304,7 +281,7 @@ func HandleApiAdminCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := cfg.ValidateUserPassword(pass); err != nil {
-		writeUserPasswordValidationError(w, err)
+		web.WriteAPIError(w, http.StatusBadRequest, err.Error(), err)
 		return
 	}
 	perm := req.Perm
@@ -314,8 +291,7 @@ func HandleApiAdminCreate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	stored, err := cfg.HashPassword(pass)
-	if err != nil {
-		web.WriteAPIError(w, http.StatusInternalServerError, msg.PasswordHashFailed, err)
+	if writeError(w, http.StatusInternalServerError, msg.PasswordHashFailed, err) {
 		return
 	}
 
@@ -341,11 +317,7 @@ func HandleApiAdminCreate(w http.ResponseWriter, r *http.Request) {
 	savedCfg.Auth = append(savedCfg.Auth, newUser)
 	cfg.ManagerMu.Unlock()
 	plan := cfg.MutationPlan{NextCfg: savedCfg}
-	plan.Publish = func() {
-		cfg.ManagerMu.Lock()
-		cfg.CurrentConfig = savedCfg
-		cfg.ManagerMu.Unlock()
-	}
+	plan.Publish = cfg.PublishCurrentConfig(savedCfg)
 	if err := cfg.CommitMutationPlan(plan); err != nil {
 		web.WriteAPIError(w, http.StatusInternalServerError, msg.SaveConfigFailed, err)
 		return
@@ -358,14 +330,10 @@ type adminUserDeleteRequest struct {
 }
 
 func HandleApiAdminDelete(w http.ResponseWriter, r *http.Request) {
-	authedUser, ok := authz.DefaultRuntime.CurrentAuthUser(r)
-	if !ok {
-		web.WriteUnauthorized(w)
-		return
-	}
+	authedUser := web.MustUser(r)
 
 	var req adminUserDeleteRequest
-	if !web.DecodeJSONBody(w, r, &req) {
+	if !web.DecodeJSONBody(w, r, &req, 0) {
 		return
 	}
 	username := strings.TrimSpace(req.User)
@@ -402,27 +370,17 @@ func HandleApiAdminDelete(w http.ResponseWriter, r *http.Request) {
 	savedCfg.Auth = append(savedCfg.Auth[:idx], savedCfg.Auth[idx+1:]...)
 	cfg.ManagerMu.Unlock()
 	plan := cfg.MutationPlan{NextCfg: savedCfg}
-	plan.Publish = func() {
-		cfg.ManagerMu.Lock()
-		cfg.CurrentConfig = savedCfg
-		cfg.ManagerMu.Unlock()
-	}
+	plan.Publish = cfg.PublishCurrentConfig(savedCfg)
 	plan.AddPostCommit(msg.CleanupDeletedUserSessions, func() error {
-		authz.DefaultRuntime.Sessions.RemoveUserToken(username)
+		authz.Sessions.RemoveUserToken(username)
 		if authedUser.User == username {
-			authz.DefaultRuntime.Cookies.ClearAuthCookie(w, r)
-			authz.DefaultRuntime.Cookies.ClearCSRFCookie(w, r)
+			authz.Cookies.ClearAuthCookie(w, r)
+			authz.Cookies.ClearCSRFCookie(w, r)
 		}
 		disconnectUserWS(username)
 		return nil
 	})
-	if err := cfg.CommitMutationPlan(plan); err != nil {
-		web.WriteAPIError(w, http.StatusInternalServerError, msg.SaveConfigFailed, err)
-		return
-	}
-	result := cfg.RunMutationPostCommit(plan)
-	if !result.RuntimeSynced {
-		writeMutationRuntimeSyncError(w, http.StatusInternalServerError, msg.ConfigSavedRuntimeSyncFailed, result)
+	if !commitAndReport(w, plan) {
 		return
 	}
 

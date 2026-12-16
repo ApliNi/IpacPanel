@@ -1,7 +1,6 @@
 package authz
 
 import (
-	"IpacPanel/controller/src/msg"
 	"crypto/rand"
 	"encoding/hex"
 	"strings"
@@ -10,15 +9,6 @@ import (
 
 const tokenBytes = 32
 
-type SessionStore interface {
-	GetOrCreateUserToken(username string) (string, error)
-	ResetUserToken(username string, oldToken string) (string, error)
-	RenameUserTokenOwner(oldUsername string, newUsername string)
-	RemoveUserToken(username string)
-	ValidateBearerToken(token string) (string, bool)
-}
-
-// MemorySessionStore preserves the existing single-token-per-user map behavior.
 type MemorySessionStore struct {
 	mu          sync.RWMutex
 	userToToken map[string]string
@@ -47,7 +37,7 @@ func (s *MemorySessionStore) GetOrCreateUserToken(username string) (string, erro
 func (s *MemorySessionStore) ResetUserToken(username string, oldToken string) (string, error) {
 	username = strings.TrimSpace(username)
 	if username == "" {
-		return "", newError(ErrorCodeInvalidToken, msg.InvalidTokenLength, nil)
+		return "", ErrInvalidToken
 	}
 	token, err := newRandomToken()
 	if err != nil {

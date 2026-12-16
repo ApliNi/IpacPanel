@@ -1,4 +1,4 @@
-﻿package config
+package config
 
 import (
 	"IpacPanel/controller/src/msg"
@@ -7,30 +7,22 @@ import (
 	"strings"
 )
 
-type MutationStepSeverity string
-
-const (
-	MutationStepRequired   MutationStepSeverity = "required"
-)
-
+// MutationPostCommitStep 是配置落盘后需要执行的运行时同步步骤.
+// 步骤失败不回滚已写入的配置, 而是通过 MutationRunResult 报告给客户端.
 type MutationPostCommitStep struct {
-	Name     string
-	Severity MutationStepSeverity
-	Run      func() error
+	Name string
+	Run  func() error
 }
 
 type MutationPostCommitResult struct {
-	Name     string               `json:"name"`
-	Severity MutationStepSeverity `json:"severity"`
-	OK       bool                 `json:"ok"`
-	Error    string               `json:"error,omitempty"`
+	Name  string `json:"name"`
+	OK    bool   `json:"ok"`
+	Error string `json:"error,omitempty"`
 }
 
 type MutationRunResult struct {
-	Committed          bool                       `json:"committed"`
-	RuntimeSynced      bool                       `json:"runtime_synced"`
-	HasRequiredFailure bool                       `json:"has_required_failure"`
-	Results            []MutationPostCommitResult `json:"results,omitempty"`
+	RuntimeSynced bool                       `json:"runtime_synced"`
+	Results       []MutationPostCommitResult `json:"results,omitempty"`
 }
 
 type MutationPlan struct {
@@ -39,22 +31,20 @@ type MutationPlan struct {
 	PostCommit []MutationPostCommitStep
 }
 
+// AddPostCommit 登记一个在配置落盘后执行的运行时同步步骤; run 为 nil 时忽略.
 func (p *MutationPlan) AddPostCommit(name string, run func() error) {
-	p.AddRequiredPostCommit(name, run)
-}
-
-func (p *MutationPlan) AddRequiredPostCommit(name string, run func() error) {
-	p.addPostCommit(name, MutationStepRequired, run)
-}
-
-func (p *MutationPlan) addPostCommit(name string, severity MutationStepSeverity, run func() error) {
 	if run == nil {
 		return
 	}
-	if severity == "" {
-		severity = MutationStepRequired
+	p.PostCommit = append(p.PostCommit, MutationPostCommitStep{Name: name, Run: run})
+}
+
+func PublishCurrentConfig(next Config) func() {
+	return func() {
+		ManagerMu.Lock()
+		CurrentConfig = next
+		ManagerMu.Unlock()
 	}
-	p.PostCommit = append(p.PostCommit, MutationPostCommitStep{Name: name, Severity: severity, Run: run})
 }
 
 func CommitMutationPlan(plan MutationPlan) error {
@@ -68,7 +58,7 @@ func CommitMutationPlan(plan MutationPlan) error {
 }
 
 func RunMutationPostCommit(plan MutationPlan) MutationRunResult {
-	result := MutationRunResult{Committed: true, RuntimeSynced: true}
+	result := MutationRunResult{RuntimeSynced: true}
 	if len(plan.PostCommit) == 0 {
 		return result
 	}
@@ -77,41 +67,29 @@ func RunMutationPostCommit(plan MutationPlan) MutationRunResult {
 		if step.Run == nil {
 			continue
 		}
-		stepResult := MutationPostCommitResult{
-			Name:     strings.TrimSpace(step.Name),
-			Severity: step.Severity,
-			OK:       true,
-		}
-		if stepResult.Severity == "" {
-			stepResult.Severity = MutationStepRequired
-		}
+		name := strings.TrimSpace(step.Name)
+		stepResult := MutationPostCommitResult{Name: name, OK: true}
 		if err := step.Run(); err != nil {
 			stepResult.OK = false
-			name := strings.TrimSpace(step.Name)
 			if name == "" {
 				stepResult.Error = err.Error()
 			} else {
 				stepResult.Error = fmt.Sprintf("%s: %v", name, err)
 			}
-			if stepResult.Severity == MutationStepRequired {
-				result.HasRequiredFailure = true
-			}
+			result.RuntimeSynced = false
 		}
 		result.Results = append(result.Results, stepResult)
-	}
-	if result.HasRequiredFailure {
-		result.RuntimeSynced = false
 	}
 	return result
 }
 
 func (r MutationRunResult) Error() error {
-	if !r.HasRequiredFailure {
+	if r.RuntimeSynced {
 		return nil
 	}
 	errParts := make([]string, 0, len(r.Results))
 	for _, item := range r.Results {
-		if item.OK || item.Severity != MutationStepRequired {
+		if item.OK {
 			continue
 		}
 		message := strings.TrimSpace(item.Error)

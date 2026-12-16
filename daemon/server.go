@@ -1,8 +1,8 @@
 package main
 
 import (
-	"IpacPanel/daemon/version"
 	"IpacPanel/daemon/ipc"
+	"IpacPanel/daemon/version"
 	"errors"
 	"fmt"
 	"log"
@@ -309,9 +309,30 @@ func (s *IPCServer) dispatch(req *ipc.Request) *ipc.Response {
 	case "resize_terminal":
 		return s.handleResizeTerminal(req)
 	default:
-		resp := ipc.NewResponse("instance_error", req.Instance, nil, "unknown request type: "+req.Type)
-		return &resp
+		return instanceErrorResponse(req.Instance, errors.New("unknown request type: "+req.Type))
 	}
+}
+
+func instanceErrorResponse(instance string, err error) *ipc.Response {
+	resp := ipc.NewResponse("instance_error", instance, nil, err.Error())
+	return &resp
+}
+
+func okResponse(instance string) *ipc.Response {
+	resp := ipc.NewResponse("ok", instance, nil, "")
+	return &resp
+}
+
+// withInstance 取出请求目标实例并执行 fn, 统一收敛实例缺失与调用错误.
+func (s *IPCServer) withInstance(req *ipc.Request, fn func(*DaemonInstance) error) *ipc.Response {
+	ins, ok := s.Instances.Get(req.Instance)
+	if !ok {
+		return instanceErrorResponse(req.Instance, errors.New("instance not found"))
+	}
+	if err := fn(ins); err != nil {
+		return instanceErrorResponse(req.Instance, err)
+	}
+	return okResponse(req.Instance)
 }
 
 func (s *IPCServer) handleControllerReady(req *ipc.Request) *ipc.Response {
@@ -325,8 +346,7 @@ func (s *IPCServer) handleControllerReady(req *ipc.Request) *ipc.Response {
 			close(readyCh)
 		}
 	}
-	resp := ipc.NewResponse("ok", "", nil, "")
-	return &resp
+	return okResponse("")
 }
 
 func (s *IPCServer) handleSetDebug(req *ipc.Request) *ipc.Response {
@@ -336,8 +356,7 @@ func (s *IPCServer) handleSetDebug(req *ipc.Request) *ipc.Response {
 		s.Conn.SetDebug(req.Debug)
 	}
 	s.connMu.Unlock()
-	resp := ipc.NewResponse("ok", "", nil, "")
-	return &resp
+	return okResponse("")
 }
 
 func (s *IPCServer) handleRestartController(req *ipc.Request) *ipc.Response {
@@ -354,7 +373,7 @@ func (s *IPCServer) handleRestartController(req *ipc.Request) *ipc.Response {
 		resp := ipc.NewResponse("controller_error", "", nil, "invalid controller shutdown purpose")
 		return &resp
 	}
-	resp := ipc.NewResponse("ok", "", nil, "")
+	resp := okResponse("")
 	go func() {
 		time.Sleep(100 * time.Millisecond)
 		s.connMu.Lock()
@@ -364,11 +383,11 @@ func (s *IPCServer) handleRestartController(req *ipc.Request) *ipc.Response {
 			_ = conn.Close()
 		}
 	}()
-	return &resp
+	return resp
 }
 
 func (s *IPCServer) handleStopDaemon(req *ipc.Request) *ipc.Response {
-	resp := ipc.NewResponse("ok", "", nil, "")
+	resp := okResponse("")
 	go func() {
 		time.Sleep(100 * time.Millisecond)
 		markDaemonStopping()
@@ -376,7 +395,7 @@ func (s *IPCServer) handleStopDaemon(req *ipc.Request) *ipc.Response {
 		shutdownController()
 		os.Exit(0)
 	}()
-	return &resp
+	return resp
 }
 
 func (s *IPCServer) ConsumeControllerUpdateRestartPending() bool {
@@ -411,19 +430,17 @@ func hasNULByte(value string) bool {
 
 func (s *IPCServer) handleStartInstance(req *ipc.Request) *ipc.Response {
 	if req.Instance == "" {
-		resp := ipc.NewResponse("instance_error", "", nil, "instance required")
-		return &resp
+		return instanceErrorResponse("", errors.New("instance required"))
 	}
 	if err := validateDaemonCommandArgv(req.CommandArgv); err != nil {
-		resp := ipc.NewResponse("instance_error", req.Instance, nil, "command required")
+		resp := instanceErrorResponse(req.Instance, errors.New("command required"))
 		if err.Error() != "command required" {
 			resp.Error = err.Error()
 		}
-		return &resp
+		return resp
 	}
 	if err := validateDaemonOptionalArgv(req.CleanupCommandArgv, "cleanup_command_argv"); err != nil {
-		resp := ipc.NewResponse("instance_error", req.Instance, nil, err.Error())
-		return &resp
+		return instanceErrorResponse(req.Instance, err)
 	}
 
 	s.Instances.Mu.Lock()
@@ -440,8 +457,7 @@ func (s *IPCServer) handleStartInstance(req *ipc.Request) *ipc.Response {
 		}
 		if state == instanceStopping || state == instanceCleaning {
 			s.Instances.Mu.Unlock()
-			resp := ipc.NewResponse("instance_error", req.Instance, nil, daemonInstanceStopping)
-			return &resp
+			return instanceErrorResponse(req.Instance, errors.New(daemonInstanceStopping))
 		}
 	} else {
 		created = true
@@ -454,8 +470,7 @@ func (s *IPCServer) handleStartInstance(req *ipc.Request) *ipc.Response {
 		if created {
 			s.Instances.Delete(req.Instance)
 		}
-		resp := ipc.NewResponse("instance_error", req.Instance, nil, err.Error())
-		return &resp
+		return instanceErrorResponse(req.Instance, err)
 	}
 	state := ins.RuntimeSnapshot()
 	resp := ipc.Response{Type: "instance_started", State: &state}
@@ -464,82 +479,59 @@ func (s *IPCServer) handleStartInstance(req *ipc.Request) *ipc.Response {
 
 func (s *IPCServer) handleRenameDaemonInstance(req *ipc.Request) *ipc.Response {
 	if req.Instance == "" || req.NewName == "" {
-		resp := ipc.NewResponse("instance_error", req.Instance, nil, "old_name and new_name required")
-		return &resp
+		return instanceErrorResponse(req.Instance, errors.New("old_name and new_name required"))
 	}
 	if err := s.Instances.RenameInstance(req.Instance, req.NewName); err != nil {
-		resp := ipc.NewResponse("instance_error", req.Instance, nil, err.Error())
-		return &resp
+		return instanceErrorResponse(req.Instance, err)
 	}
-	resp := ipc.NewResponse("ok", req.NewName, nil, "")
-	return &resp
+	return okResponse(req.NewName)
 }
 
 func (s *IPCServer) handleUpdateInstanceConfig(req *ipc.Request) *ipc.Response {
 	if req.Instance == "" {
-		resp := ipc.NewResponse("instance_error", "", nil, "instance required")
-		return &resp
+		return instanceErrorResponse("", errors.New("instance required"))
 	}
 	ins, ok := s.Instances.Get(req.Instance)
 	if !ok {
-		resp := ipc.NewResponse("ok", req.Instance, nil, "")
-		return &resp
+		return okResponse(req.Instance)
 	}
 	if err := validateDaemonOptionalArgv(req.CleanupCommandArgv, "cleanup_command_argv"); err != nil {
-		resp := ipc.NewResponse("instance_error", req.Instance, nil, err.Error())
-		return &resp
+		return instanceErrorResponse(req.Instance, err)
 	}
 	ins.UpdateRuntimeConfig(req.CleanupCommandArgv)
-	resp := ipc.NewResponse("ok", req.Instance, nil, "")
-	return &resp
+	return okResponse(req.Instance)
 }
 
 func (s *IPCServer) handleStopInstance(req *ipc.Request) *ipc.Response {
-	ins, ok := s.Instances.Get(req.Instance)
-	if !ok {
-		resp := ipc.NewResponse("instance_error", req.Instance, nil, "instance not found")
-		return &resp
-	}
-	ins.Stop(req.Force, req.RuntimeCode)
-	resp := ipc.NewResponse("ok", req.Instance, nil, "")
-	return &resp
+	return s.withInstance(req, func(ins *DaemonInstance) error {
+		ins.Stop(req.Force, req.RuntimeCode)
+		return nil
+	})
 }
 
 func (s *IPCServer) handleMarkRuntimeCode(req *ipc.Request) *ipc.Response {
-	ins, ok := s.Instances.Get(req.Instance)
-	if !ok {
-		resp := ipc.NewResponse("instance_error", req.Instance, nil, "instance not found")
-		return &resp
-	}
-	ins.MarkRuntimeCode(req.RuntimeCode)
-	resp := ipc.NewResponse("ok", req.Instance, nil, "")
-	return &resp
+	return s.withInstance(req, func(ins *DaemonInstance) error {
+		ins.MarkRuntimeCode(req.RuntimeCode)
+		return nil
+	})
 }
 
 func (s *IPCServer) handleMarkStopping(req *ipc.Request) *ipc.Response {
-	ins, ok := s.Instances.Get(req.Instance)
-	if !ok {
-		resp := ipc.NewResponse("instance_error", req.Instance, nil, "instance not found")
-		return &resp
-	}
-	ins.MarkStopping(req.RuntimeCode)
-	resp := ipc.NewResponse("ok", req.Instance, nil, "")
-	return &resp
+	return s.withInstance(req, func(ins *DaemonInstance) error {
+		ins.MarkStopping(req.RuntimeCode)
+		return nil
+	})
 }
 
 func (s *IPCServer) handleKillInstance(req *ipc.Request) *ipc.Response {
-	ins, ok := s.Instances.Get(req.Instance)
-	if !ok {
-		resp := ipc.NewResponse("instance_error", req.Instance, nil, "instance not found")
-		return &resp
-	}
-	runtimeCode := req.RuntimeCode
-	if runtimeCode == ipc.RuntimeCodeUnknown {
-		runtimeCode = ipc.RuntimeCodeManualKill
-	}
-	ins.Stop(true, runtimeCode)
-	resp := ipc.NewResponse("ok", req.Instance, nil, "")
-	return &resp
+	return s.withInstance(req, func(ins *DaemonInstance) error {
+		runtimeCode := req.RuntimeCode
+		if runtimeCode == ipc.RuntimeCodeUnknown {
+			runtimeCode = ipc.RuntimeCodeManualKill
+		}
+		ins.Stop(true, runtimeCode)
+		return nil
+	})
 }
 
 func (s *IPCServer) handleInputStdin(req *ipc.Request) *ipc.Response {
@@ -571,18 +563,13 @@ func (s *IPCServer) logInputStdinError(instance string, errMsg string) {
 }
 
 func (s *IPCServer) handleResizeTerminal(req *ipc.Request) *ipc.Response {
-	ins, ok := s.Instances.Get(req.Instance)
-	if !ok {
-		resp := ipc.NewResponse("instance_error", req.Instance, nil, "instance not found")
-		return &resp
-	}
-	if err := ins.ResizeTerminal(req.Cols, req.Rows); err != nil {
-		log.Printf("resize instance %s terminal failed: %v", req.Instance, err)
-		resp := ipc.NewResponse("instance_error", req.Instance, nil, err.Error())
-		return &resp
-	}
-	resp := ipc.NewResponse("ok", req.Instance, nil, "")
-	return &resp
+	return s.withInstance(req, func(ins *DaemonInstance) error {
+		err := ins.ResizeTerminal(req.Cols, req.Rows)
+		if err != nil {
+			log.Printf("resize instance %s terminal failed: %v", req.Instance, err)
+		}
+		return err
+	})
 }
 
 func (s *IPCServer) WaitServeDone(timeout time.Duration) {

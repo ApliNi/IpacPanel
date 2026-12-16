@@ -2,14 +2,9 @@ package api
 
 import (
 	cfg "IpacPanel/controller/src/config"
-	"IpacPanel/controller/src/msg"
 	"encoding/json"
-	"errors"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -60,23 +55,21 @@ func TestCreateInstanceUpdateStagingDir(t *testing.T) {
 		t.Errorf("expected staging dir to exist after createInstanceUpdateStagingDir, err: %v", err)
 	}
 }
-func TestInstanceConfigRequestUsesNameField(t *testing.T) {
+func TestInstanceConfigUsesNameField(t *testing.T) {
 	rawWithName := []byte(`{"name":"my-server","path":"./instances/my-server","command":"run"}`)
-	var req1 instanceConfigRequest
-	if err := json.Unmarshal(rawWithName, &req1); err != nil {
+	var ins1 cfg.Instance
+	if err := json.Unmarshal(rawWithName, &ins1); err != nil {
 		t.Fatalf("unmarshal failed: %v", err)
 	}
-	ins1 := instanceConfigFromRequest(req1)
 	if ins1.Name != "my-server" {
 		t.Errorf("expected Name 'my-server', got %q", ins1.Name)
 	}
 
 	rawWithLegacyInstance := []byte(`{"instance":"legacy-server","path":"./instances/legacy-server","command":"run"}`)
-	var req2 instanceConfigRequest
-	if err := json.Unmarshal(rawWithLegacyInstance, &req2); err != nil {
+	var ins2 cfg.Instance
+	if err := json.Unmarshal(rawWithLegacyInstance, &ins2); err != nil {
 		t.Fatalf("unmarshal failed: %v", err)
 	}
-	ins2 := instanceConfigFromRequest(req2)
 	if ins2.Name != "" {
 		t.Errorf("expected legacy 'instance' key to be ignored and Name empty, got %q", ins2.Name)
 	}
@@ -97,37 +90,19 @@ func TestDashboardSnapshotRouteRemoved(t *testing.T) {
 	}
 }
 
-func TestInstanceConfigRequestNotesField(t *testing.T) {
+func TestInstanceConfigNotesField(t *testing.T) {
 	raw := []byte(`{"name":"test-ins","path":"./instances/test-ins","command":"run","notes":"hello\r\nworld"}`)
-	var req instanceConfigRequest
-	if err := json.Unmarshal(raw, &req); err != nil {
+	var ins cfg.Instance
+	if err := json.Unmarshal(raw, &ins); err != nil {
 		t.Fatalf("unmarshal failed: %v", err)
 	}
-	if req.Notes != "hello\r\nworld" {
-		t.Errorf("expected Notes 'hello\\r\\nworld', got %q", req.Notes)
-	}
-
-	ins := instanceConfigFromRequest(req)
 	if ins.Notes != "hello\r\nworld" {
-		t.Errorf("expected ins.Notes 'hello\\r\\nworld', got %q", ins.Notes)
+		t.Errorf("expected Notes 'hello\\r\\nworld', got %q", ins.Notes)
 	}
 
-	cfg.NormalizeInstanceRequest(&ins)
+	cfg.ApplyInstanceDefaults(&ins)
 	if ins.Notes != "hello\nworld" {
 		t.Errorf("expected normalized notes 'hello\\nworld', got %q", ins.Notes)
-	}
-}
-
-func TestWriteInstanceConfigValidationErrorNotesTooLong(t *testing.T) {
-	rec := httptest.NewRecorder()
-	writeInstanceConfigValidationError(rec, errors.New(msg.NotesTooLong))
-
-	if rec.Code != http.StatusBadRequest {
-		t.Errorf("expected status %d, got %d", http.StatusBadRequest, rec.Code)
-	}
-	body := rec.Body.String()
-	if !strings.Contains(body, msg.NotesTooLong) {
-		t.Errorf("expected response to contain %q, got %q", msg.NotesTooLong, body)
 	}
 }
 

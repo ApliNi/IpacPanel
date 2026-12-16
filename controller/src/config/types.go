@@ -2,37 +2,32 @@ package config
 
 import (
 	"IpacPanel/controller/src/msg"
+	"IpacPanel/daemon/ipc"
 	"errors"
 
 	"gopkg.in/yaml.v3"
 )
 
+// 终端模式是 IPC 传输字段, 取值以 daemon/ipc 为准.
 const (
-	NoTerminal  = 1
-	Terminal    = 2
-	PTYTerminal = 3
+	NoTerminal  = ipc.NoTerminal
+	Terminal    = ipc.Terminal
+	PTYTerminal = ipc.PTYTerminal
 )
 
 func NormalizeTerminalMode(mode int) int {
-	switch mode {
-	case NoTerminal, Terminal, PTYTerminal:
-		return mode
-	default:
-		return Terminal
-	}
+	return ipc.NormalizeTerminalMode(mode)
 }
 
 func ValidateTerminalMode(mode int) error {
-	switch mode {
-	case NoTerminal, Terminal, PTYTerminal:
-		return nil
-	default:
+	if NormalizeTerminalMode(mode) != mode {
 		return errors.New(msg.InvalidTerminalMode)
 	}
+	return nil
 }
 
 func IsNoTerminal(mode int) bool {
-	return NormalizeTerminalMode(mode) == NoTerminal
+	return ipc.IsNoTerminal(mode)
 }
 
 func IsTerminal(mode int) bool {
@@ -40,7 +35,7 @@ func IsTerminal(mode int) bool {
 }
 
 func IsPTYTerminal(mode int) bool {
-	return NormalizeTerminalMode(mode) == PTYTerminal
+	return ipc.IsPTYTerminal(mode)
 }
 
 type Instance struct {
@@ -93,75 +88,6 @@ type Config struct {
 	Instances       []Instance    `yaml:"-"`
 }
 
-func (c *Config) UnmarshalYAML(value *yaml.Node) error {
-	type rawConfig struct {
-		DataVersion              *int           `yaml:"data_version"`
-		WebTitle                 *string        `yaml:"web_title"`
-		Listen                   *string        `yaml:"listen"`
-		HistorySize              *int           `yaml:"history_size"`
-		AutoStartInterval        *int           `yaml:"auto_start_interval"`
-		AutoRestartInterval      *int           `yaml:"auto_restart_interval"`
-		TaskTimezone             *string        `yaml:"task_timezone"`
-		InstanceUpdateStagingDir *string        `yaml:"instance_update_staging_dir"`
-		InstanceUpdateAutoCreate *bool          `yaml:"instance_update_auto_create"`
-		TrustedProxyIPs          *[]string      `yaml:"trusted_proxy_ips"`
-		Metrics                  *MetricsConfig `yaml:"metrics"`
-		Web                      *WebConfig     `yaml:"web"`
-		Pow                      *PowConfig     `yaml:"pow"`
-		Debug                    *bool          `yaml:"debug"`
-	}
-	var decoded rawConfig
-	if err := value.Decode(&decoded); err != nil {
-		return err
-	}
-
-	result := NewDefaultConfig()
-	if decoded.DataVersion != nil {
-		result.DataVersion = *decoded.DataVersion
-	}
-	if decoded.WebTitle != nil {
-		result.WebTitle = NormalizeWebTitle(*decoded.WebTitle)
-	}
-	if decoded.Listen != nil {
-		result.Listen = NormalizeListenAddress(*decoded.Listen)
-	}
-	if decoded.HistorySize != nil {
-		result.HistorySize = *decoded.HistorySize
-	}
-	if decoded.AutoStartInterval != nil {
-		result.AutoStartInterval = *decoded.AutoStartInterval
-	}
-	if decoded.AutoRestartInterval != nil {
-		result.AutoRestartInterval = *decoded.AutoRestartInterval
-	}
-	if decoded.TaskTimezone != nil {
-		result.TaskTimezone = *decoded.TaskTimezone
-	}
-	if decoded.InstanceUpdateStagingDir != nil {
-		result.InstanceUpdateStagingDir = NormalizeSettingsInstanceUpdateStagingDir(*decoded.InstanceUpdateStagingDir)
-	}
-	if decoded.InstanceUpdateAutoCreate != nil {
-		result.InstanceUpdateAutoCreate = *decoded.InstanceUpdateAutoCreate
-	}
-	if decoded.TrustedProxyIPs != nil {
-		result.TrustedProxyIPs = append([]string{}, (*decoded.TrustedProxyIPs)...)
-	}
-	if decoded.Metrics != nil {
-		result.Metrics = *decoded.Metrics
-	}
-	if decoded.Web != nil {
-		result.Web = *decoded.Web
-	}
-	if decoded.Pow != nil {
-		result.Pow = *decoded.Pow
-	}
-	if decoded.Debug != nil {
-		result.Debug = *decoded.Debug
-	}
-	*c = result
-	return nil
-}
-
 type WebConfig struct {
 	EnableHTTPS    bool   `yaml:"enable_https" json:"enable_https"`
 	ForceHTTPS     bool   `yaml:"force_https" json:"force_https"`
@@ -169,34 +95,13 @@ type WebConfig struct {
 	PublicKeyPath  string `yaml:"public_key_path" json:"public_key_path"`
 }
 
+// 未在文件里出现的键保留默认值, 出现的键覆盖.
 func (c *WebConfig) UnmarshalYAML(value *yaml.Node) error {
-	type rawWebConfig struct {
-		EnableHTTPS    *bool   `yaml:"enable_https"`
-		ForceHTTPS     *bool   `yaml:"force_https"`
-		PrivateKeyPath *string `yaml:"private_key_path"`
-		PublicKeyPath  *string `yaml:"public_key_path"`
-	}
-	var decoded rawWebConfig
-	if err := value.Decode(&decoded); err != nil {
-		return err
-	}
-
-	result := defaultConfig.Web
-	if decoded.EnableHTTPS != nil {
-		result.EnableHTTPS = *decoded.EnableHTTPS
-	}
-	if decoded.ForceHTTPS != nil {
-		result.ForceHTTPS = *decoded.ForceHTTPS
-	}
-	if decoded.PrivateKeyPath != nil {
-		result.PrivateKeyPath = *decoded.PrivateKeyPath
-	}
-	if decoded.PublicKeyPath != nil {
-		result.PublicKeyPath = *decoded.PublicKeyPath
-	}
-	*c = result
-	return nil
+	*c = defaultConfig.Web
+	return value.Decode((*webConfigYAML)(c))
 }
+
+type webConfigYAML WebConfig
 
 type MetricsConfig struct {
 	Enabled               bool     `yaml:"enabled" json:"enabled"`
@@ -210,49 +115,11 @@ type MetricsConfig struct {
 }
 
 func (c *MetricsConfig) UnmarshalYAML(value *yaml.Node) error {
-	type rawMetricsConfig struct {
-		Enabled               *bool     `yaml:"enabled"`
-		PublicDashboard       *bool     `yaml:"public_dashboard"`
-		StorageMode           *string   `yaml:"storage_mode"`
-		MemoryMaxMin          *int      `yaml:"memory_max_min"`
-		SQLiteMaxDay          *int      `yaml:"sqlite_max_day"`
-		SQLiteCompactAfterDay *int      `yaml:"sqlite_compact_after_day"`
-		DiskDeviceFilter      *[]string `yaml:"disk_device_filter"`
-		NetworkDeviceFilter   *[]string `yaml:"network_device_filter"`
-	}
-	var decoded rawMetricsConfig
-	if err := value.Decode(&decoded); err != nil {
-		return err
-	}
-
-	result := defaultConfig.Metrics
-	if decoded.Enabled != nil {
-		result.Enabled = *decoded.Enabled
-	}
-	if decoded.PublicDashboard != nil {
-		result.PublicDashboard = *decoded.PublicDashboard
-	}
-	if decoded.StorageMode != nil {
-		result.StorageMode = *decoded.StorageMode
-	}
-	if decoded.MemoryMaxMin != nil {
-		result.MemoryMaxMin = *decoded.MemoryMaxMin
-	}
-	if decoded.SQLiteMaxDay != nil {
-		result.SQLiteMaxDay = *decoded.SQLiteMaxDay
-	}
-	if decoded.SQLiteCompactAfterDay != nil {
-		result.SQLiteCompactAfterDay = *decoded.SQLiteCompactAfterDay
-	}
-	if decoded.DiskDeviceFilter != nil {
-		result.DiskDeviceFilter = append([]string{}, (*decoded.DiskDeviceFilter)...)
-	}
-	if decoded.NetworkDeviceFilter != nil {
-		result.NetworkDeviceFilter = append([]string{}, (*decoded.NetworkDeviceFilter)...)
-	}
-	*c = result
-	return nil
+	*c = defaultConfig.Metrics
+	return value.Decode((*metricsConfigYAML)(c))
 }
+
+type metricsConfigYAML MetricsConfig
 
 type PowConfig struct {
 	Enabled          bool `yaml:"enabled"`
@@ -261,33 +128,11 @@ type PowConfig struct {
 }
 
 func (c *PowConfig) UnmarshalYAML(value *yaml.Node) error {
-	type rawPowConfig struct {
-		Enabled          *bool `yaml:"enabled"`
-		Steps            *int  `yaml:"steps"`
-		TimestampMaxSkew *int  `yaml:"timestamp_max_skew"`
-	}
-	var decoded rawPowConfig
-	if err := value.Decode(&decoded); err != nil {
-		return err
-	}
-
-	result := PowConfig{
-		Enabled:          defaultConfig.Pow.Enabled,
-		Steps:            defaultConfig.Pow.Steps,
-		TimestampMaxSkew: defaultConfig.Pow.TimestampMaxSkew,
-	}
-	if decoded.Enabled != nil {
-		result.Enabled = *decoded.Enabled
-	}
-	if decoded.Steps != nil {
-		result.Steps = *decoded.Steps
-	}
-	if decoded.TimestampMaxSkew != nil {
-		result.TimestampMaxSkew = *decoded.TimestampMaxSkew
-	}
-	*c = result
-	return nil
+	*c = defaultConfig.Pow
+	return value.Decode((*powConfigYAML)(c))
 }
+
+type powConfigYAML PowConfig
 
 type AuthUser struct {
 	User           string   `yaml:"user"`

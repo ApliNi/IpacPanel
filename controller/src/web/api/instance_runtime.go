@@ -277,36 +277,27 @@ func flushInstanceStatusUpdates(now time.Time) {
 	broadcastInstanceSignalLocked(instanceEventSignal{full: false, seq: patchSeq})
 }
 
-func getInstanceListResponse(authedUser *cfg.AuthUser) []instanceListItem {
-	resp := make([]instanceListItem, 0)
-	processes := process.List()
-
+// projectInstanceItems 把实例列表投影为当前用户可见的响应项, 按名称排序.
+func projectInstanceItems(authedUser *cfg.AuthUser, processes []*process.InstanceProcess) []instanceListItem {
+	items := make([]instanceListItem, 0, len(processes))
 	for _, ip := range processes {
 		if ip == nil {
 			continue
 		}
 		proj := ip.StatusProjection()
-		if !authz.DefaultRuntime.CanAccessInstance(authedUser, proj.Name) {
+		if !authz.CanAccessInstance(authedUser, proj.Name) {
 			continue
 		}
-		resp = append(resp, instanceListItem{
-			Name:           proj.Name,
-			Group:          proj.Group,
-			AccessLinks:    proj.AccessLinks,
-			Terminal:       proj.Terminal,
-			ActiveTerminal: proj.ActiveTerminal,
-			Running:        proj.Running,
-			Updating:       proj.Updating,
-			Restarting:     proj.Restarting,
-			StartTime:      proj.StartTime,
-			RestartCount:   proj.RestartCount,
-		})
+		items = append(items, newInstanceListItem(proj))
 	}
-
-	sort.Slice(resp, func(i, j int) bool {
-		return resp[i].Name < resp[j].Name
+	sort.Slice(items, func(i, j int) bool {
+		return items[i].Name < items[j].Name
 	})
-	return resp
+	return items
+}
+
+func getInstanceListResponse(authedUser *cfg.AuthUser) []instanceListItem {
+	return projectInstanceItems(authedUser, process.List())
 }
 
 func getInstanceStatusPatchResponse(authedUser *cfg.AuthUser, seq int64) []instanceListItem {
@@ -340,31 +331,5 @@ func getInstanceStatusPatchResponse(authedUser *cfg.AuthUser, seq int64) []insta
 		}
 		processes = append(processes, ip)
 	}
-
-	for _, ip := range processes {
-		if ip == nil {
-			continue
-		}
-		proj := ip.StatusProjection()
-		if !authz.DefaultRuntime.CanAccessInstance(authedUser, proj.Name) {
-			continue
-		}
-		resp = append(resp, instanceListItem{
-			Name:           proj.Name,
-			Group:          proj.Group,
-			AccessLinks:    proj.AccessLinks,
-			Terminal:       proj.Terminal,
-			ActiveTerminal: proj.ActiveTerminal,
-			Running:        proj.Running,
-			Updating:       proj.Updating,
-			Restarting:     proj.Restarting,
-			StartTime:      proj.StartTime,
-			RestartCount:   proj.RestartCount,
-		})
-	}
-
-	sort.Slice(resp, func(i, j int) bool {
-		return resp[i].Name < resp[j].Name
-	})
-	return resp
+	return projectInstanceItems(authedUser, processes)
 }

@@ -1,7 +1,6 @@
 package api
 
 import (
-	"IpacPanel/controller/src/web/authz"
 	"archive/zip"
 	"debug/buildinfo"
 	"errors"
@@ -18,12 +17,11 @@ import (
 	"time"
 
 	"IpacPanel/controller/src/atomic/file"
-	"IpacPanel/controller/src/compat"
-	daemoncompat "IpacPanel/daemon/compat"
 	cfg "IpacPanel/controller/src/config"
 	"IpacPanel/controller/src/msg"
 	"IpacPanel/controller/src/process"
 	web "IpacPanel/controller/src/web"
+	daemoncompat "IpacPanel/daemon/compat"
 	"IpacPanel/daemon/version"
 )
 
@@ -490,13 +488,6 @@ func requireControllerUpdateSession(session *fileUploadSession, ownerUser string
 	return nil
 }
 
-func failControllerUpdateUploadCompletion(session *fileUploadSession) {
-	if session == nil {
-		return
-	}
-	failUploadCompletion(session)
-}
-
 func writeControllerUpdateCompletionResult(w http.ResponseWriter, uploadID string) {
 	refreshed, exists := loadUploadSession(uploadID)
 	if !exists {
@@ -518,22 +509,17 @@ func writeControllerUpdateCompletionResult(w http.ResponseWriter, uploadID strin
 }
 
 func HandleApiControllerUpdateUploadInit(w http.ResponseWriter, r *http.Request) {
-	authedUser, ok := authz.DefaultRuntime.CurrentAuthUser(r)
-	if !ok {
-		web.WriteUnauthorized(w)
-		return
-	}
+	authedUser := web.MustUser(r)
 	var req controllerUpdateInitRequest
-	if !web.DecodeJSONBody(w, r, &req) {
+	if !web.DecodeJSONBody(w, r, &req, 0) {
 		return
 	}
 	if err := validateControllerUpdatePackageName(req.Name); err != nil {
-		writeControllerUpdatePackageNameValidationError(w, err)
+		web.WriteAPIError(w, http.StatusBadRequest, err.Error(), err)
 		return
 	}
 	chunkSize, chunkCount, err := validateUploadPlan(req.Size, req.ChunkSize, req.ChunkCount)
-	if err != nil {
-		web.WriteAPIError(w, http.StatusBadRequest, msg.UploadParamsInvalid, err)
+	if writeError(w, http.StatusBadRequest, msg.UploadParamsInvalid, err) {
 		return
 	}
 	tempRoot := controllerUpdateDir()
@@ -543,8 +529,7 @@ func HandleApiControllerUpdateUploadInit(w http.ResponseWriter, r *http.Request)
 	}
 	// 每次上传任务使用独立的临时文件夹, 任务结束或管理进程启动时清理.
 	taskDir, err := file.CreateRegisteredTempDir(tempRoot, 0755)
-	if err != nil {
-		web.WriteAPIError(w, http.StatusInternalServerError, msg.CreateUploadTempDirFailed, err)
+	if writeError(w, http.StatusInternalServerError, msg.CreateUploadTempDirFailed, err) {
 		return
 	}
 	taskDirReady := false
@@ -553,50 +538,21 @@ func HandleApiControllerUpdateUploadInit(w http.ResponseWriter, r *http.Request)
 			_ = file.RemoveRegisteredTempPath(taskDir)
 		}
 	}()
-	if req.Size > 0 {
-		freeBytes, err := compat.GetFreeDiskBytes(tempRoot)
-		if err != nil {
-			web.WriteAPIError(w, http.StatusInternalServerError, msg.GetDiskSpaceFailed, err)
-			return
-		}
-		if uint64(req.Size) >= freeBytes {
-			web.WriteAPIError(w, http.StatusRequestEntityTooLarge, msg.InsufficientDiskSpace, nil)
-			return
-		}
-	}
-	stageFile, stagePath, err := file.CreateRegisteredTempFileForTarget(filepath.Join(taskDir, strings.TrimSpace(req.Name)), 0644)
-	if err != nil {
-		web.WriteAPIError(w, http.StatusInternalServerError, msg.CreateUploadTempDirFailed, err)
+	if !checkUploadFreeDiskSpace(w, tempRoot, req.Size) {
 		return
 	}
-	stageClosed := false
+	stagePath, stageInfo, ok := prepareUploadStageFile(w, req.Size, func() (*os.File, string, error) {
+		return file.CreateRegisteredTempFileForTarget(filepath.Join(taskDir, strings.TrimSpace(req.Name)), 0644)
+	})
+	if !ok {
+		return
+	}
 	stageCommitted := false
 	defer func() {
-		if !stageClosed {
-			_ = stageFile.Close()
-		}
 		if !stageCommitted {
 			_ = file.RemoveRegisteredTempPath(stagePath)
 		}
 	}()
-	if err := stageFile.Truncate(req.Size); err != nil {
-		web.WriteAPIError(w, http.StatusInternalServerError, msg.CreateUploadTempDirFailed, err)
-		return
-	}
-	if err := stageFile.Sync(); err != nil {
-		web.WriteAPIError(w, http.StatusInternalServerError, msg.CreateUploadTempDirFailed, err)
-		return
-	}
-	if err := stageFile.Close(); err != nil {
-		web.WriteAPIError(w, http.StatusInternalServerError, msg.CreateUploadTempDirFailed, err)
-		return
-	}
-	stageClosed = true
-	stageInfo, err := os.Lstat(stagePath)
-	if err != nil {
-		web.WriteAPIError(w, http.StatusInternalServerError, msg.CreateUploadTempDirFailed, err)
-		return
-	}
 	session := &fileUploadSession{
 		UploadID:       controllerUpdateUploadID,
 		Scope:          uploadScopeControllerUpdate,
@@ -632,22 +588,17 @@ func HandleApiControllerUpdateUploadInit(w http.ResponseWriter, r *http.Request)
 }
 
 func HandleApiControllerUpdateUploadChunk(w http.ResponseWriter, r *http.Request) {
-	authedUser, ok := authz.DefaultRuntime.CurrentAuthUser(r)
-	if !ok {
-		web.WriteUnauthorized(w)
-		return
-	}
+	authedUser := web.MustUser(r)
 	uploadID := strings.TrimSpace(r.Header.Get(uploadIDHeaderName))
 	if uploadID != controllerUpdateUploadID {
 		web.WriteAPIError(w, http.StatusNotFound, msg.UploadSessionNotFound, nil)
 		return
 	}
 	index, err := strconv.Atoi(strings.TrimSpace(r.Header.Get(uploadChunkHeaderName)))
-	if err != nil {
-		web.WriteAPIError(w, http.StatusBadRequest, msg.InvalidChunkIndex, err)
+	if writeError(w, http.StatusBadRequest, msg.InvalidChunkIndex, err) {
 		return
 	}
-	session, ok := acquireUploadSession(uploadID)
+	session, ok := acquireUploadSessionCommon(uploadID, true, uploadSessionCanceled, uploadSessionCompleting, uploadSessionCommitted)
 	if !ok {
 		web.WriteAPIError(w, http.StatusNotFound, msg.UploadSessionNotFound, nil)
 		return
@@ -657,82 +608,22 @@ func HandleApiControllerUpdateUploadChunk(w http.ResponseWriter, r *http.Request
 		writeControllerUpdateSessionError(w, err)
 		return
 	}
-	plan, err := planSingleFileUploadChunkWrite(session, index)
-	if err != nil {
-		web.WriteAPIError(w, http.StatusBadRequest, msg.UploadChunkParamsInvalid, err)
-		return
-	}
-	if r.ContentLength >= 0 && r.ContentLength != plan.Size {
-		web.WriteAPIError(w, http.StatusBadRequest, msg.UploadChunkSizeMismatch, fmt.Errorf(msg.ExpectedGotFmt, plan.Size, r.ContentLength))
-		return
-	}
-	chunkLock := getUploadChunkLock(session, index)
-	if chunkLock == nil {
-		web.WriteAPIError(w, http.StatusInternalServerError, msg.UploadSessionInvalid, errors.New(msg.ControllerUpdateUploadChunkLockNil))
-		return
-	}
-	chunkLock.Lock()
-	defer chunkLock.Unlock()
-	uploads.mu.RLock()
-	alreadyReceived := isUploadChunkReceivedLocked(session, index)
-	uploads.mu.RUnlock()
-	if alreadyReceived {
-		if err := validateUploadStageFileIdentity(session); err != nil {
-			web.WriteAPIError(w, http.StatusBadRequest, msg.UploadSessionInvalid, err)
-			return
-		}
-		if err := drainUploadRequestBodyLimited(r.Body, plan.Size); err != nil {
-			var maxErr *http.MaxBytesError
-			if errors.As(err, &maxErr) {
-				web.WriteAPIError(w, http.StatusRequestEntityTooLarge, msg.UploadChunkTooLarge, nil)
-				return
-			}
-			web.WriteAPIError(w, http.StatusBadRequest, msg.ReadUploadChunkFailed, err)
-			return
-		}
+	if _, handled := handleUploadChunkCore(w, r, session, index); !handled {
 		web.WriteOK(w, map[string]bool{"ok": true})
-		return
 	}
-	if err := writeUploadChunkToStage(session, plan, r.Body); err != nil {
-		var maxErr *http.MaxBytesError
-		if errors.As(err, &maxErr) {
-			web.WriteAPIError(w, http.StatusRequestEntityTooLarge, msg.UploadChunkTooLarge, nil)
-			return
-		}
-		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-			web.WriteAPIError(w, http.StatusBadRequest, msg.UploadChunkIncomplete, err)
-			return
-		}
-		web.WriteAPIError(w, http.StatusBadRequest, msg.ReadUploadChunkFailed, err)
-		return
-	}
-	var extra [1]byte
-	if n, err := r.Body.Read(extra[:]); n > 0 {
-		web.WriteAPIError(w, http.StatusBadRequest, msg.UploadChunkDataExceedsExpected, fmt.Errorf(msg.ReceivedMoreThanFmt, plan.Size))
-		return
-	} else if err != nil && !errors.Is(err, io.EOF) {
-		web.WriteAPIError(w, http.StatusBadRequest, msg.ReadUploadChunkFailed, err)
-		return
-	}
-	markUploadChunkReceived(session, index)
-	web.WriteOK(w, map[string]bool{"ok": true})
 }
 
 func HandleApiControllerUpdateUploadComplete(w http.ResponseWriter, r *http.Request) {
-	authedUser, ok := authz.DefaultRuntime.CurrentAuthUser(r)
-	if !ok {
-		web.WriteUnauthorized(w)
-		return
-	}
+	authedUser := web.MustUser(r)
 	var req controllerUpdateCompleteRequest
-	if !web.DecodeJSONBody(w, r, &req) {
+	if !web.DecodeJSONBody(w, r, &req, 0) {
 		return
 	}
 	if strings.TrimSpace(req.UploadID) != controllerUpdateUploadID {
 		web.WriteAPIError(w, http.StatusNotFound, msg.UploadSessionNotFound, nil)
 		return
 	}
-	session, ok := acquireUploadSessionForComplete(req.UploadID)
+	session, ok := acquireUploadSessionCommon(req.UploadID, false)
 	if !ok {
 		web.WriteAPIError(w, http.StatusNotFound, msg.UploadSessionNotFound, nil)
 		return
@@ -769,7 +660,7 @@ func HandleApiControllerUpdateUploadComplete(w http.ResponseWriter, r *http.Requ
 		case uploadSessionActive:
 			resetUploadCompletionToActive(session)
 		default:
-			failControllerUpdateUploadCompletion(session)
+			failUploadCompletion(session)
 		}
 	}()
 	uploads.mu.RLock()
@@ -920,13 +811,9 @@ func controllerUpdatePrepareUserMessage(err error) string {
 }
 
 func HandleApiControllerUpdateUploadAbort(w http.ResponseWriter, r *http.Request) {
-	authedUser, ok := authz.DefaultRuntime.CurrentAuthUser(r)
-	if !ok {
-		web.WriteUnauthorized(w)
-		return
-	}
+	authedUser := web.MustUser(r)
 	var req controllerUpdateAbortRequest
-	if !web.DecodeJSONBody(w, r, &req) {
+	if !web.DecodeJSONBody(w, r, &req, 0) {
 		return
 	}
 	if strings.TrimSpace(req.UploadID) != controllerUpdateUploadID {
@@ -979,6 +866,7 @@ func commitControllerUpdateSession(session *fileUploadSession) bool {
 	delete(uploads.sessions, session.UploadID)
 	return true
 }
+
 // 先提取到 workDir 并以 *.replace 名暂存在任务目录 data/temp/ 中, 再原子替换可执行文件
 // 所在目录中的旧文件; 每个二进制先并行运行 --version 校验角色 (守护进程=daemon, 管理进程=controller),
 // 不校验守护进程协议, 不比较版本号新旧. 原文件不存在 *.old 备份时先重命名备份,

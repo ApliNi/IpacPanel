@@ -17,7 +17,6 @@ import (
 )
 
 type daemonIPCClient struct {
-	closer    ipcCloser
 	conn      *ipc.Conn
 	nextID    atomic.Uint64
 	pendingMu sync.Mutex
@@ -25,9 +24,6 @@ type daemonIPCClient struct {
 	done      chan struct{}
 }
 
-type ipcCloser interface {
-	Close() error
-}
 type ipcBuffer64K [64 * 1024]byte
 
 var ipcPool64K = sync.Pool{
@@ -56,15 +52,11 @@ func putDaemonOutputBuffer(buf []byte) {
 	ipcPool64K.Put((*ipcBuffer64K)(unsafe.Pointer(dataPtr)))
 }
 
-
 var daemonClient *daemonIPCClient
 
 func ConnectDaemonStdio() error {
-	closer := daemonStdioCloser{}
-	conn := ipc.NewConn(os.Stdin, os.Stdout, closer)
 	client := &daemonIPCClient{
-		closer:  closer,
-		conn:    conn,
+		conn:    ipc.NewConn(os.Stdin, os.Stdout, nil),
 		pending: make(map[uint64]chan ipc.Response),
 		done:    make(chan struct{}),
 	}
@@ -72,10 +64,6 @@ func ConnectDaemonStdio() error {
 	go client.readLoop()
 	return nil
 }
-
-type daemonStdioCloser struct{}
-
-func (daemonStdioCloser) Close() error { return nil }
 
 func DisconnectDaemon() {
 	client := daemonClient
@@ -216,6 +204,11 @@ func daemonRequest(req ipc.Request) (ipc.Response, error) {
 	}
 }
 
+func daemonError(req ipc.Request) error {
+	_, err := daemonRequest(req)
+	return err
+}
+
 func DaemonHello() (int, error) {
 	helloMsg := fmt.Sprintf("%s %d", "shanghai_crab", time.Now().UnixNano())
 	resp, err := daemonRequest(ipc.Request{Type: "hello", Msg: helloMsg})
@@ -237,8 +230,7 @@ func ListDaemonRuntime() ([]ipc.InstanceRuntimeState, error) {
 }
 
 func SetDaemonDebug(debug bool) error {
-	_, err := daemonRequest(ipc.Request{Type: "set_debug", Debug: debug})
-	return err
+	return daemonError(ipc.Request{Type: "set_debug", Debug: debug})
 }
 
 // RestartController 请求守护进程重启管理进程 (设置页手动重启).
@@ -247,8 +239,7 @@ func RestartController() error {
 }
 
 func StopDaemon() error {
-	_, err := daemonRequest(ipc.Request{Type: "stop_daemon"})
-	return err
+	return daemonError(ipc.Request{Type: "stop_daemon"})
 }
 
 // NotifyControllerUpdateExit 在自替换更新完成, 管理进程即将退出前调用,
@@ -258,18 +249,15 @@ func NotifyControllerUpdateExit() error {
 }
 
 func restartControllerWithPurpose(purpose string) error {
-	_, err := daemonRequest(ipc.Request{Type: "restart_controller", ControllerShutdownPurpose: purpose})
-	return err
+	return daemonError(ipc.Request{Type: "restart_controller", ControllerShutdownPurpose: purpose})
 }
 
 func NotifyControllerReady() error {
-	_, err := daemonRequest(ipc.Request{Type: "controller_ready"})
-	return err
+	return daemonError(ipc.Request{Type: "controller_ready"})
 }
 
 func RenameDaemonInstance(oldName string, newName string) error {
-	_, err := daemonRequest(ipc.Request{Type: "rename_daemon_instance", Instance: oldName, NewName: newName})
-	return err
+	return daemonError(ipc.Request{Type: "rename_daemon_instance", Instance: oldName, NewName: newName})
 }
 
 func startDaemonInstance(insName string, commandArgv []string, cleanupCommandArgv []string, path string, terminal int, inputEnc string, outputEnc string, cols uint16, rows uint16) (*ipc.InstanceRuntimeState, error) {
@@ -292,12 +280,18 @@ func startDaemonInstance(insName string, commandArgv []string, cleanupCommandArg
 }
 
 func UpdateDaemonInstanceConfig(insName string, cleanupCommandArgv []string) error {
-	_, err := daemonRequest(ipc.Request{
+	return daemonError(ipc.Request{
 		Type:               "update_instance_config",
 		Instance:           insName,
 		CleanupCommandArgv: cleanupCommandArgv,
 	})
-	return err
+}
+
+func manualStopRuntimeCode(force bool) int {
+	if force {
+		return ipc.RuntimeCodeManualKill
+	}
+	return ipc.RuntimeCodeManualStop
 }
 
 func stopDaemonInstanceWithCode(insName string, force bool, runtimeCode int) error {
@@ -305,33 +299,22 @@ func stopDaemonInstanceWithCode(insName string, force bool, runtimeCode int) err
 	if force {
 		reqType = "kill_instance"
 	}
-	_, err := daemonRequest(ipc.Request{Type: reqType, Instance: insName, Force: force, RuntimeCode: runtimeCode})
-	return err
+	return daemonError(ipc.Request{Type: reqType, Instance: insName, Force: force, RuntimeCode: runtimeCode})
 }
 
 func markDaemonInstanceRuntimeCode(insName string, runtimeCode int) error {
-	_, err := daemonRequest(ipc.Request{Type: "mark_runtime_code", Instance: insName, RuntimeCode: runtimeCode})
-	return err
+	return daemonError(ipc.Request{Type: "mark_runtime_code", Instance: insName, RuntimeCode: runtimeCode})
 }
 
 func markDaemonInstanceStopping(insName string, runtimeCode int) error {
-	_, err := daemonRequest(ipc.Request{Type: "mark_stopping", Instance: insName, RuntimeCode: runtimeCode})
-	return err
+	return daemonError(ipc.Request{Type: "mark_stopping", Instance: insName, RuntimeCode: runtimeCode})
 }
 
 func stopDaemonInstance(insName string, force bool) error {
-	runtimeCode := ipc.RuntimeCodeManualStop
-	if force {
-		runtimeCode = ipc.RuntimeCodeManualKill
-	}
-	return stopDaemonInstanceWithCode(insName, force, runtimeCode)
+	return stopDaemonInstanceWithCode(insName, force, manualStopRuntimeCode(force))
 }
 
 func writeDaemonInstanceStdin(insName string, data []byte) error {
-	return writeDaemonInstanceInputFastPath(insName, data)
-}
-
-func writeDaemonInstanceInputFastPath(insName string, data []byte) error {
 	if len(data) == 0 {
 		return nil
 	}
@@ -349,8 +332,7 @@ func writeDaemonInstanceInputFastPath(insName string, data []byte) error {
 }
 
 func resizeDaemonInstanceTerminal(insName string, cols uint16, rows uint16) error {
-	_, err := daemonRequest(ipc.Request{Type: "resize_terminal", Instance: insName, Cols: cols, Rows: rows})
-	return err
+	return daemonError(ipc.Request{Type: "resize_terminal", Instance: insName, Cols: cols, Rows: rows})
 }
 
 func HandleDaemonInstanceOutput(instanceName string, data []byte) {
@@ -370,25 +352,15 @@ func HandleDaemonInstanceOutput(instanceName string, data []byte) {
 	sp.outputMu.Lock()
 	defer sp.outputMu.Unlock()
 
-	if !isPTY {
-		sp.appendHistoryLocked(data, limit)
-		sp.wakeTerminalClientsLocked()
-		return
+	historyData := data
+	if isPTY {
+		historyData = sp.filterPTYHistoryOutputLocked(data)
 	}
-	historyData := sp.filterPTYHistoryOutputLocked(data)
-	if !sp.PTYAlternateScreenActive && len(historyData) == len(data) {
-		if len(historyData) > 0 {
-			sp.appendHistoryLocked(historyData, limit)
-		}
-		sp.wakeTerminalClientsLocked()
-		return
-	}
-
 	if len(historyData) > 0 {
 		sp.appendHistoryLocked(historyData, limit)
 		sp.wakeTerminalClientsLocked()
 	}
-	if (sp.PTYAlternateScreenActive || len(historyData) < len(data)) && len(sp.Clients) > 0 {
+	if isPTY && (sp.PTYAlternateScreenActive || len(historyData) < len(data)) && len(sp.Clients) > 0 {
 		safeLiveData := append([]byte(nil), data...)
 		sp.writeTerminalLiveClientsLocked(safeLiveData)
 	}
@@ -432,37 +404,37 @@ func renderDaemonCleanupMessage(placeholder string, args []string) (string, bool
 		return true
 	}
 	switch placeholder {
-	case "cleanup_command.build_failed":
+	case ipc.CleanupMessageBuildFailed:
 		if !requireArgs(1) {
 			return "", false, false
 		}
 		return fmt.Sprintf(msg.CleanupCommandBuildFailedFmt, normalizedArgs[0]), true, true
-	case "cleanup_command.stdout_failed":
+	case ipc.CleanupMessageStdoutFailed:
 		if !requireArgs(1) {
 			return "", false, false
 		}
 		return fmt.Sprintf(msg.CleanupCommandStdoutFailedFmt, normalizedArgs[0]), true, true
-	case "cleanup_command.stderr_failed":
+	case ipc.CleanupMessageStderrFailed:
 		if !requireArgs(1) {
 			return "", false, false
 		}
 		return fmt.Sprintf(msg.CleanupCommandStderrFailedFmt, normalizedArgs[0]), true, true
-	case "cleanup_command.start_failed":
+	case ipc.CleanupMessageStartFailed:
 		if !requireArgs(1) {
 			return "", false, false
 		}
 		return fmt.Sprintf(msg.CleanupCommandStartFailedFmt, normalizedArgs[0]), true, true
-	case "cleanup_command.started":
+	case ipc.CleanupMessageStarted:
 		if !requireArgs(0) {
 			return "", false, false
 		}
 		return msg.CleanupCommandStarted, false, true
-	case "cleanup_command.exited":
+	case ipc.CleanupMessageExited:
 		if !requireArgs(1) {
 			return "", false, false
 		}
 		return fmt.Sprintf(msg.CleanupCommandExitedFmt, normalizedArgs[0]), true, true
-	case "cleanup_command.completed":
+	case ipc.CleanupMessageCompleted:
 		if !requireArgs(0) {
 			return "", false, false
 		}
@@ -500,8 +472,13 @@ func daemonRuntimeRouteAlias(state *ipc.InstanceRuntimeState) string {
 	if state == nil {
 		return ""
 	}
-	if state.RuntimeAlias != "" {
-		return state.RuntimeAlias
+	return aliasOrInstanceName(state.RuntimeAlias, state.InstanceName)
+}
+
+// aliasOrInstanceName 返回运行时别名, 为空时回退实例名.
+func aliasOrInstanceName(alias string, name string) string {
+	if alias != "" {
+		return alias
 	}
-	return state.InstanceName
+	return name
 }

@@ -196,7 +196,7 @@ const formatAccessLinksText = (accessLinks) => {
 	return String(accessLinks || '');
 };
 
-const parseProtocolAccessLinkLine = (line) => {
+export const parseProtocolAccessLinkLine = (line) => {
 	const matched = String(line || '').trim().match(/^([a-z][a-z0-9+.-]*):\/\/.+$/i);
 	if (!matched) {
 		return null;

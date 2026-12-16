@@ -3,6 +3,8 @@ export const normalizeSingleLineText = (text) => text.replace(/[\r\n]+/g, ' ');
 
 export const DEFAULT_UI_REFRESH_INTERVAL_MS = 150;
 
+export const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 export const clearTimer = (timer) => {
     if (timer) {
         clearTimeout(timer);
@@ -143,4 +145,14 @@ export const syncToggleButtons = (buttons, activeValue, readValue = (button) => 
 	buttons.forEach((button) => {
 		button.classList.toggle('active', readValue(button) === activeValue);
 	});
+};
+
+export const showPage = (section, onShow) => {
+	section?.classList.add('active');
+	onShow?.();
+};
+
+export const hidePage = (section, onHide) => {
+	section?.classList.remove('active');
+	onHide?.();
 };

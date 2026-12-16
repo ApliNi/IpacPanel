@@ -38,7 +38,7 @@ func replaceAuthInstanceReference(users []cfg.AuthUser, oldName string, newName 
 			}
 		}
 		if changed {
-			u.AllowInstances = cleanStringList(replaced)
+			u.AllowInstances = cfg.CleanStringList(replaced)
 		}
 	}
 }
@@ -72,7 +72,7 @@ func removeUnusedAuthGroupReference(users []cfg.AuthUser, instances []cfg.Instan
 			replaced = append(replaced, v)
 		}
 		if changed {
-			u.AllowGroups = cleanStringList(replaced)
+			u.AllowGroups = cfg.CleanStringList(replaced)
 		}
 	}
 }
@@ -147,4 +147,19 @@ func buildInstanceUpdateMutationPlan(name string, req cfg.Instance) (cfg.Mutatio
 		return process.RebuildInstanceTasks(req.Name)
 	})
 	return plan, nil
+}
+
+func newInstanceListItem(proj process.InstanceStatusProjection) instanceListItem {
+	return instanceListItem{
+		Name:           proj.Name,
+		Group:          proj.Group,
+		AccessLinks:    proj.AccessLinks,
+		Terminal:       proj.Terminal,
+		ActiveTerminal: proj.ActiveTerminal,
+		Running:        proj.Running,
+		Updating:       proj.Updating,
+		Restarting:     proj.Restarting,
+		StartTime:      proj.StartTime,
+		RestartCount:   proj.RestartCount,
+	}
 }

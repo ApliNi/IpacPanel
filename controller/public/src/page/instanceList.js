@@ -4,9 +4,10 @@ import { bootInstanceGroupModal } from '../module/instanceGroupModal.js';
 import { copyTextToClipboard } from '../module/terminal.js';
 import { bootPanelSettingsModal } from '../module/panelSettingsModal.js';
 import { bootLogModal } from '../module/logModal.js';
-import { instanceStatusStore } from '../store/instanceStatusStore.js';
-import { logStore } from '../store/logStore.js';
-import { InputValidation } from '../utils/inputValidation.js';
+import instanceStatusStore from '../store/instanceStatusStore.js';
+import logStore from '../store/logStore.js';
+import { InputValidation, parseProtocolAccessLinkLine } from '../utils/inputValidation.js';
+import { hidePage, showPage } from '../utils/utils.js';
 
 // 筛选按钮 localStorage 持久化
 const FILTER_STORAGE_KEY = 'ipac_instance_list_filter';
@@ -100,14 +101,6 @@ const getDisplayAccessLinkName = (name) => Array.from(String(name || '')).slice(
 
 const isBrowserOpenableAccessLink = (value) => /^https?:\/\//i.test(String(value || '').trim());
 
-const parseProtocolAccessLinkLine = (line) => {
-	const matched = String(line || '').trim().match(/^([a-z][a-z0-9+.-]*):\/\/.+$/i);
-	if (!matched) {
-		return null;
-	}
-	return [matched[1].toLowerCase(), matched[0]];
-};
-
 const parseAccessLinksEntries = (accessLinks) => {
 	const lines = String(accessLinks || '').split(/\r?\n/);
 	const entries = [];
@@ -119,12 +112,12 @@ const parseAccessLinksEntries = (accessLinks) => {
 		}
 		const protocolEntry = parseProtocolAccessLinkLine(line);
 		if (protocolEntry) {
-			const dedupeKey = protocolEntry[1].toLowerCase();
+			const dedupeKey = protocolEntry.value.toLowerCase();
 			if (seen.has(dedupeKey)) {
 				continue;
 			}
 			seen.add(dedupeKey);
-			entries.push(protocolEntry);
+			entries.push([protocolEntry.name, protocolEntry.value]);
 			continue;
 		}
 		const colonIndex = line.indexOf(':');
@@ -809,8 +802,7 @@ const loadInstances = async (onOpenInstance) => {
 	return state.instances;
 };
 
-const showPage = (onOpenInstance) => {
-    dom.section.classList.add('active');
+const openInstanceListPage = (onOpenInstance) => showPage(dom.section, () => {
 	ensureInstanceStatusSubscription(onOpenInstance);
 	instanceStatusStore.start();
 	logStore.start();
@@ -818,11 +810,9 @@ const showPage = (onOpenInstance) => {
 	if (dom.instanceSearch) {
 		dom.instanceSearch.focus();
 	}
-};
+});
 
-const hidePage = () => {
-    dom.section.classList.remove('active');
-};
+const closeInstanceListPage = () => hidePage(dom.section);
 
 export const bootInstanceListPage = (options = {}) => {
     const { onCreateInstance, onOpenInstance } = options;
@@ -856,7 +846,7 @@ export const bootInstanceListPage = (options = {}) => {
 
 	return {
 		loadInstances: () => loadInstances(onOpenInstance),
-		showPage: () => showPage(onOpenInstance),
-		hidePage,
+		showPage: () => openInstanceListPage(onOpenInstance),
+		hidePage: closeInstanceListPage,
 	};
 };

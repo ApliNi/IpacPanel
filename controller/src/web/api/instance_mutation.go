@@ -1,6 +1,7 @@
 package api
 
 import (
+	"IpacPanel/controller/src/instancefs"
 	"IpacPanel/controller/src/msg"
 	web "IpacPanel/controller/src/web"
 
@@ -12,7 +13,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 )
@@ -24,60 +24,8 @@ type deleteInstanceRequest struct {
 }
 
 type updateInstanceRequest struct {
-	Instance string                `json:"instance"`
-	Config   instanceConfigRequest `json:"config"`
-}
-
-type instanceConfigRequest struct {
-	Name            string     `json:"name"`
-	Group           string     `json:"group,omitempty"`
-	Path            string     `json:"path"`
-	Command         string     `json:"command"`
-	AccessLinks     string     `json:"access_links,omitempty"`
-	Notes           string     `json:"notes,omitempty"`
-	Terminal        int        `json:"terminal,omitempty"`
-	InputEncoding   string     `json:"input_encoding,omitempty"`
-	OutputEncoding  string     `json:"output_encoding,omitempty"`
-	StopCommand     string     `json:"stop_command,omitempty"`
-	CleanupCommand  string     `json:"cleanup_command,omitempty"`
-	AutoStart       bool       `json:"auto_start"`
-	StartPriority   *int       `json:"start_priority,omitempty"`
-	AutoRestart     bool       `json:"auto_restart"`
-	RestartInterval *int       `json:"restart_interval,omitempty"`
-	Tasks           []cfg.Task `json:"tasks,omitempty"`
-}
-
-func instanceConfigFromRequest(req instanceConfigRequest) cfg.Instance {
-	return cfg.Instance{
-		Name:            req.Name,
-		Group:           req.Group,
-		Path:            req.Path,
-		Command:         req.Command,
-		AccessLinks:     req.AccessLinks,
-		Notes:           req.Notes,
-		Terminal:        req.Terminal,
-		InputEncoding:   req.InputEncoding,
-		OutputEncoding:  req.OutputEncoding,
-		StopCommand:     req.StopCommand,
-		CleanupCommand:  req.CleanupCommand,
-		AutoStart:       req.AutoStart,
-		StartPriority:   req.StartPriority,
-		AutoRestart:     req.AutoRestart,
-		RestartInterval: req.RestartInterval,
-		Tasks:           req.Tasks,
-	}
-}
-
-func normalizePathForSamePathCompare(path string) string {
-	cleaned := filepath.Clean(strings.TrimSpace(path))
-	if runtime.GOOS == "windows" {
-		return strings.ToLower(cleaned)
-	}
-	return cleaned
-}
-
-func isSameResolvedPath(left string, right string) bool {
-	return normalizePathForSamePathCompare(left) == normalizePathForSamePathCompare(right)
+	Instance string       `json:"instance"`
+	Config   cfg.Instance `json:"config"`
 }
 
 func isResolvedDangerousDeletePath(path string) bool {
@@ -95,7 +43,7 @@ func isResolvedDangerousDeletePath(path string) bool {
 		filepath.Clean(cfg.GetPublicDir()),
 	}
 	for _, item := range dangerous {
-		if isSameResolvedPath(cleaned, item) {
+		if instancefs.SamePath(cleaned, item) {
 			return true
 		}
 	}
@@ -180,21 +128,19 @@ func removeCreatedInstanceDirOnFailure(resolvedPath string, created bool) {
 }
 
 func HandleApiInstanceCreate(w http.ResponseWriter, r *http.Request) {
-	var req instanceConfigRequest
-	if !web.DecodeJSONBody(w, r, &req) {
+	var instanceConfig cfg.Instance
+	if !web.DecodeJSONBody(w, r, &instanceConfig, 0) {
 		return
 	}
-	instanceConfig := instanceConfigFromRequest(req)
 
-	cfg.NormalizeInstanceRequest(&instanceConfig)
+	cfg.ApplyInstanceDefaults(&instanceConfig)
 	if err := cfg.ValidateInstanceConfig(&instanceConfig); err != nil {
-		writeInstanceConfigValidationError(w, err)
+		web.WriteAPIError(w, http.StatusBadRequest, err.Error(), err)
 		return
 	}
 
 	resolvedPath, err := cfg.ResolveInstancePath(instanceConfig.Path)
-	if err != nil {
-		web.WriteAPIError(w, http.StatusInternalServerError, msg.ResolveInstanceDirFailed, err)
+	if writeError(w, http.StatusInternalServerError, msg.ResolveInstanceDirFailed, err) {
 		return
 	}
 
@@ -226,8 +172,7 @@ func HandleApiInstanceCreate(w http.ResponseWriter, r *http.Request) {
 	cfg.ManagerMu.Unlock()
 
 	createdDir, err := createInstanceDirAfterPlan(resolvedPath)
-	if err != nil {
-		web.WriteAPIError(w, http.StatusInternalServerError, msg.CreateInstanceDirFailed, err)
+	if writeError(w, http.StatusInternalServerError, msg.CreateInstanceDirFailed, err) {
 		return
 	}
 	if err := createInstanceUpdateStagingDir(resolvedPath); err != nil {
@@ -241,19 +186,17 @@ func HandleApiInstanceCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result := cfg.RunMutationPostCommit(plan)
-	if !result.RuntimeSynced {
-		BroadcastInstanceListUpdates()
-		writeMutationRuntimeSyncError(w, http.StatusInternalServerError, msg.ConfigSavedRuntimeSyncFailed, result)
+	BroadcastInstanceListUpdates()
+	if !reportMutationResult(w, result) {
 		return
 	}
-	BroadcastInstanceListUpdates()
 
 	web.WriteOK(w, instanceConfig)
 }
 
 func HandleApiInstanceUpdate(w http.ResponseWriter, r *http.Request) {
 	var req updateInstanceRequest
-	if !web.DecodeJSONBody(w, r, &req) {
+	if !web.DecodeJSONBody(w, r, &req, 0) {
 		return
 	}
 
@@ -275,16 +218,15 @@ func HandleApiInstanceUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	instanceConfig := instanceConfigFromRequest(req.Config)
-	cfg.NormalizeInstanceRequest(&instanceConfig)
+	instanceConfig := req.Config
+	cfg.ApplyInstanceDefaults(&instanceConfig)
 	if err := cfg.ValidateInstanceConfig(&instanceConfig); err != nil {
-		writeInstanceConfigValidationError(w, err)
+		web.WriteAPIError(w, http.StatusBadRequest, err.Error(), err)
 		return
 	}
 
 	resolvedPath, err := cfg.ResolveInstancePath(instanceConfig.Path)
-	if err != nil {
-		web.WriteAPIError(w, http.StatusInternalServerError, msg.ResolveInstanceDirFailed, err)
+	if writeError(w, http.StatusInternalServerError, msg.ResolveInstanceDirFailed, err) {
 		return
 	}
 
@@ -307,8 +249,7 @@ func HandleApiInstanceUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	createdDir, err := createInstanceDirAfterPlan(resolvedPath)
-	if err != nil {
-		web.WriteAPIError(w, http.StatusInternalServerError, msg.CreateInstanceDirFailed, err)
+	if writeError(w, http.StatusInternalServerError, msg.CreateInstanceDirFailed, err) {
 		return
 	}
 	if err := cfg.CommitMutationPlan(plan); err != nil {
@@ -317,19 +258,17 @@ func HandleApiInstanceUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result := cfg.RunMutationPostCommit(plan)
-	if !result.RuntimeSynced {
-		BroadcastInstanceListUpdates()
-		writeMutationRuntimeSyncError(w, http.StatusInternalServerError, msg.ConfigSavedRuntimeSyncFailed, result)
+	BroadcastInstanceListUpdates()
+	if !reportMutationResult(w, result) {
 		return
 	}
-	BroadcastInstanceListUpdates()
 
 	web.WriteOK(w, instanceConfig)
 }
 
 func HandleApiInstanceDelete(w http.ResponseWriter, r *http.Request) {
 	var req deleteInstanceRequest
-	if !web.DecodeJSONBody(w, r, &req) {
+	if !web.DecodeJSONBody(w, r, &req, 0) {
 		return
 	}
 	name := strings.TrimSpace(req.Instance)
@@ -402,7 +341,7 @@ func HandleApiInstanceDelete(w http.ResponseWriter, r *http.Request) {
 				web.WriteAPIError(w, http.StatusInternalServerError, msg.ResolveOtherInstanceDirsFailed, err)
 				return
 			}
-			if isSameResolvedPath(otherResolvedPath, resolvedPath) {
+			if instancefs.SamePath(otherResolvedPath, resolvedPath) {
 				if otherIP.IsActive() {
 					cfg.ManagerMu.Unlock()
 					web.WriteAPIError(w, http.StatusConflict, msg.ActiveInstanceUsesSameDir, nil)
@@ -416,7 +355,7 @@ func HandleApiInstanceDelete(w http.ResponseWriter, r *http.Request) {
 						Data: map[string]any{
 							"confirm_required": true,
 						},
-					}, "")
+					})
 					return
 				}
 			}

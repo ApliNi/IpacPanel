@@ -96,7 +96,7 @@ func (fs *InstanceFS) ResolveRequiredWithinRoot(relativePath string) (SafePath, 
 	if err != nil {
 		return SafePath{}, err
 	}
-	if err := fs.ensureResolvedPathWithinRoot(safePath.AbsPath()); err != nil {
+	if err := fs.ensureWithinRoot(safePath.AbsPath(), false); err != nil {
 		return SafePath{}, &PathAccessError{Kind: PathAccessErrorWithinRoot, Err: err}
 	}
 	return safePath, nil
@@ -111,7 +111,7 @@ func (fs *InstanceFS) ResolveRequiredExisting(relativePath string) (SafePath, os
 	if err != nil {
 		return SafePath{}, nil, &PathAccessError{Kind: PathAccessErrorStat, Err: err}
 	}
-	if err := fs.ensureResolvedPathWithinRoot(safePath.AbsPath()); err != nil {
+	if err := fs.ensureWithinRoot(safePath.AbsPath(), false); err != nil {
 		return SafePath{}, nil, &PathAccessError{Kind: PathAccessErrorWithinRoot, Err: err}
 	}
 	return safePath, info, nil
@@ -144,11 +144,11 @@ func (fs *InstanceFS) ResolveNewChild(parentRelativePath string, name string) (S
 	if !parentInfo.IsDir() {
 		return SafePath{}, SafePath{}, errors.New(msg.PathNotDirectory)
 	}
-	if err := fs.ensureResolvedPathWithinRoot(parentPath.AbsPath()); err != nil {
+	if err := fs.ensureWithinRoot(parentPath.AbsPath(), false); err != nil {
 		return SafePath{}, SafePath{}, err
 	}
 	childAbsPath := filepath.Join(parentPath.AbsPath(), name)
-	if err := fs.ensureNewPathWithinRoot(childAbsPath); err != nil {
+	if err := fs.ensureWithinRoot(childAbsPath, true); err != nil {
 		return SafePath{}, SafePath{}, err
 	}
 	childRelPath := name
@@ -158,7 +158,7 @@ func (fs *InstanceFS) ResolveNewChild(parentRelativePath string, name string) (S
 	return parentPath, SafePath{absPath: childAbsPath, relSlash: childRelPath}, nil
 }
 
-func (fs *InstanceFS) ensureResolvedPathWithinRoot(targetPath string) error {
+func (fs *InstanceFS) ensureWithinRoot(targetPath string, parentOnly bool) error {
 	if fs == nil || strings.TrimSpace(fs.rootPath) == "" {
 		return errors.New(msg.InstanceNotFound)
 	}
@@ -166,30 +166,15 @@ func (fs *InstanceFS) ensureResolvedPathWithinRoot(targetPath string) error {
 	if err != nil {
 		return fmt.Errorf(msg.InstanceRootPathInvalidFmt, err)
 	}
-	targetReal, err := filepath.EvalSymlinks(cleanAbsPath(targetPath))
+	checkPath := cleanAbsPath(targetPath)
+	if parentOnly {
+		checkPath = filepath.Dir(checkPath)
+	}
+	targetReal, err := filepath.EvalSymlinks(checkPath)
 	if err != nil {
 		return fmt.Errorf(msg.PathInvalidFmt, err)
 	}
 	if !IsPathWithinRoot(rootReal, targetReal) {
-		return ErrPathOutsideInstanceRoot
-	}
-	return nil
-}
-
-func (fs *InstanceFS) ensureNewPathWithinRoot(targetPath string) error {
-	if fs == nil || strings.TrimSpace(fs.rootPath) == "" {
-		return errors.New(msg.InstanceNotFound)
-	}
-	rootReal, err := filepath.EvalSymlinks(cleanAbsPath(fs.rootPath))
-	if err != nil {
-		return fmt.Errorf(msg.InstanceRootPathInvalidFmt, err)
-	}
-	parent := filepath.Dir(cleanAbsPath(targetPath))
-	parentReal, err := filepath.EvalSymlinks(parent)
-	if err != nil {
-		return fmt.Errorf(msg.PathInvalidFmt, err)
-	}
-	if !IsPathWithinRoot(rootReal, parentReal) {
 		return ErrPathOutsideInstanceRoot
 	}
 	return nil
@@ -326,43 +311,19 @@ func alignPathWithinRoot(rootPath string, targetPath string) (cleanRootReal stri
 }
 
 func EnsureResolvedPathWithinInstanceRoot(sp *process.InstanceProcess, targetPath string) error {
-	rootAbs, err := GetInstanceRootPath(sp)
+	fs, err := NewFromProcess(sp)
 	if err != nil {
 		return err
 	}
-	rootReal, err := filepath.EvalSymlinks(cleanAbsPath(rootAbs))
-	if err != nil {
-		return fmt.Errorf(msg.InstanceRootPathInvalidFmt, err)
-	}
-	targetReal, err := filepath.EvalSymlinks(cleanAbsPath(targetPath))
-	if err != nil {
-		return fmt.Errorf(msg.PathInvalidFmt, err)
-	}
-	if !IsPathWithinRoot(rootReal, targetReal) {
-		return ErrPathOutsideInstanceRoot
-	}
-	return nil
+	return fs.ensureWithinRoot(targetPath, false)
 }
 
 func EnsureNewPathWithinInstanceRoot(sp *process.InstanceProcess, targetPath string) error {
-	rootAbs, err := GetInstanceRootPath(sp)
+	fs, err := NewFromProcess(sp)
 	if err != nil {
 		return err
 	}
-	rootReal, err := filepath.EvalSymlinks(cleanAbsPath(rootAbs))
-	if err != nil {
-		return fmt.Errorf(msg.InstanceRootPathInvalidFmt, err)
-	}
-
-	parent := filepath.Dir(cleanAbsPath(targetPath))
-	parentReal, err := filepath.EvalSymlinks(parent)
-	if err != nil {
-		return fmt.Errorf(msg.PathInvalidFmt, err)
-	}
-	if !IsPathWithinRoot(rootReal, parentReal) {
-		return ErrPathOutsideInstanceRoot
-	}
-	return nil
+	return fs.ensureWithinRoot(targetPath, true)
 }
 
 func EnsurePathComponentsWithinRoot(rootPath string, targetPath string, includeLeaf bool) error {
@@ -391,22 +352,11 @@ func EnsurePathComponentsWithinRoot(rootPath string, targetPath string, includeL
 			continue
 		}
 		current = filepath.Join(current, part)
-		info, statErr := os.Lstat(current)
-		if statErr != nil {
-			if errors.Is(statErr, os.ErrNotExist) {
+		if verifyErr := verifyExistingComponent(cleanRootReal, current, false); verifyErr != nil {
+			if errors.Is(verifyErr, os.ErrNotExist) {
 				continue
 			}
-			return fmt.Errorf(msg.PathInvalidFmt, statErr)
-		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			return ErrPathOutsideInstanceRoot
-		}
-		realCurrent, realErr := filepath.EvalSymlinks(current)
-		if realErr != nil {
-			return fmt.Errorf(msg.PathInvalidFmt, realErr)
-		}
-		if !IsPathWithinRoot(cleanRootReal, realCurrent) {
-			return ErrPathOutsideInstanceRoot
+			return verifyErr
 		}
 	}
 	return nil
@@ -435,46 +385,44 @@ func EnsureDirectoryStepwise(rootPath string, dirPath string, mode os.FileMode) 
 		}
 		current = filepath.Join(current, part)
 
-		info, lerr := os.Lstat(current)
-		if lerr == nil {
-			if info.Mode()&os.ModeSymlink != 0 {
-				return ErrPathOutsideInstanceRoot
-			}
-			if !info.IsDir() {
-				return errors.New(msg.PathNotDirectory)
-			}
-			realCurrent, rerr := filepath.EvalSymlinks(current)
-			if rerr != nil {
-				return fmt.Errorf(msg.PathInvalidFmt, rerr)
-			}
-			if !IsPathWithinRoot(cleanRootReal, realCurrent) {
-				return ErrPathOutsideInstanceRoot
-			}
+		if verifyErr := verifyExistingComponent(cleanRootReal, current, true); verifyErr == nil {
 			continue
-		}
-		if !errors.Is(lerr, os.ErrNotExist) {
-			return fmt.Errorf(msg.PathInvalidFmt, lerr)
+		} else if !errors.Is(verifyErr, os.ErrNotExist) {
+			return verifyErr
 		}
 		if err := os.Mkdir(current, mode); err != nil && !errors.Is(err, os.ErrExist) {
 			return err
 		}
-		info, lerr = os.Lstat(current)
-		if lerr != nil {
-			return fmt.Errorf(msg.PathInvalidFmt, lerr)
+		if verifyErr := verifyExistingComponent(cleanRootReal, current, true); verifyErr != nil {
+			return verifyErr
 		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			return ErrPathOutsideInstanceRoot
+	}
+	return nil
+}
+
+// verifyExistingComponent checks that an existing path component stays within the
+// resolved root and is not a symlink. When requireDir is set the component must be
+// a directory. Lstat and EvalSymlinks failures are reported as invalid paths.
+func verifyExistingComponent(cleanRootReal string, componentPath string, requireDir bool) error {
+	info, err := os.Lstat(componentPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return err
 		}
-		if !info.IsDir() {
-			return errors.New(msg.PathNotDirectory)
-		}
-		realCurrent, rerr := filepath.EvalSymlinks(current)
-		if rerr != nil {
-			return fmt.Errorf(msg.PathInvalidFmt, rerr)
-		}
-		if !IsPathWithinRoot(cleanRootReal, realCurrent) {
-			return ErrPathOutsideInstanceRoot
-		}
+		return fmt.Errorf(msg.PathInvalidFmt, err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return ErrPathOutsideInstanceRoot
+	}
+	if requireDir && !info.IsDir() {
+		return errors.New(msg.PathNotDirectory)
+	}
+	realPath, err := filepath.EvalSymlinks(componentPath)
+	if err != nil {
+		return fmt.Errorf(msg.PathInvalidFmt, err)
+	}
+	if !IsPathWithinRoot(cleanRootReal, realPath) {
+		return ErrPathOutsideInstanceRoot
 	}
 	return nil
 }
@@ -515,7 +463,7 @@ func EnsureFileName(name string) (string, error) {
 	if name == "." || name == ".." || strings.HasSuffix(name, ".") {
 		return "", errors.New(msg.FileNameInvalid)
 	}
-	if IsWindowsReservedDeviceName(name) {
+	if cfg.IsWindowsReservedDeviceName(name) {
 		return "", errors.New(msg.FileNameInvalid)
 	}
 	if strings.ContainsAny(name, `\\/:*?"<>|`) {
@@ -529,14 +477,11 @@ func EnsureFileName(name string) (string, error) {
 	return name, nil
 }
 
-func IsWindowsReservedDeviceName(name string) bool {
-	return cfg.IsWindowsReservedDeviceName(name)
-}
 func HasWindowsReservedDeviceComponent(p string) bool {
 	for _, part := range strings.FieldsFunc(p, func(r rune) bool {
 		return r == '/' || r == '\\'
 	}) {
-		if IsWindowsReservedDeviceName(part) {
+		if cfg.IsWindowsReservedDeviceName(part) {
 			return true
 		}
 	}

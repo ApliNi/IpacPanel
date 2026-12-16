@@ -226,12 +226,6 @@ func TestTerminalHistoryShrinkToFit(t *testing.T) {
 	if cap(h.buf) != 2*limit {
 		t.Fatalf("expected cap re-expansion to %d, got %d", 2*limit, cap(h.buf))
 	}
-
-	// Reset with empty data frees buffer.
-	h.Reset(nil, limit)
-	if h.buf != nil {
-		t.Fatalf("expected nil buf after Reset(nil), got cap=%d", cap(h.buf))
-	}
 }
 
 func BenchmarkPTYFilterFastPath(b *testing.B) {

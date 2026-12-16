@@ -1,6 +1,8 @@
 import { openDashboardEventStream } from '../api/dashboard.js';
 import { dispatchUnauthorized, parseSSEJsonData, readSSEStream } from '../api/core.js';
 import { mainContainer, state } from '../ui.js';
+import { getReconnectDelay } from '../store/sseClient.js';
+import { hidePage, showPage } from '../utils/utils.js';
 
 const STORAGE_MINUTES_KEY = 'IpacPanel.dashboard.minutes';
 const STORAGE_INTERFACE_KEY = 'IpacPanel.dashboard.interface';
@@ -19,9 +21,6 @@ const CHART_YELLOW = '#f4b740';
 const HIDDEN_POINTS = { show: false };
 const DATA_UNITS = ['B', 'KB', 'MB', 'GB', 'TB', 'PB', 'EB'];
 const SELECT_SEPARATOR_VALUE = '__separator__';
-const RECONNECT_BASE_DELAY_MS = 400;
-const RECONNECT_MAX_DELAY_MS = 5000;
-const RECONNECT_JITTER_RATIO = 0.2;
 const DASHBOARD_SAMPLE_SCHEMA = ['dt', 'cpu10', 'mem_used', 'mem_total', 'swap_used', 'swap_total', 'net_rx_bps', 'net_tx_bps', 'disk_read_bps', 'disk_write_bps', 'tcp_conn', 'udp_conn'];
 
 mainContainer.insertAdjacentHTML('beforeend', /*html*/`
@@ -289,13 +288,6 @@ const setAllDetailModes = (enabled) => {
 	Object.keys(pageState.detailMode).forEach((modeKey) => {
 		pageState.detailMode[modeKey] = enabled;
 	});
-};
-
-const getReconnectDelay = (attempt) => {
-	const safeAttempt = Math.max(0, Number(attempt) || 0);
-	const rawDelay = Math.min(RECONNECT_MAX_DELAY_MS, RECONNECT_BASE_DELAY_MS * (2 ** Math.max(0, safeAttempt - 1)));
-	const jitterFactor = 1 + ((Math.random() * 2 - 1) * RECONNECT_JITTER_RATIO);
-	return Math.max(RECONNECT_BASE_DELAY_MS, Math.round(rawDelay * jitterFactor));
 };
 
 const formatBytes = (value) => formatScaled(value, DATA_UNITS, 1024, 1);
@@ -2051,18 +2043,17 @@ const unbindGlobalListeners = () => {
 	}
 };
 
-const showPage = () => {
+const openDashboardPage = () => showPage(dom.section, () => {
 	stopDashboardStream();
 	resetDashboardStreamState();
 	syncDashboardDeviceFilterVisibility();
 	syncDashboardPage();
 	pageState.active = true;
-	dom.section.classList.add('active');
 	bindGlobalListeners();
 	if (isSystemDashboardPageActive()) {
 		connectDashboardStream();
 	}
-};
+});
 
 const destroyCharts = () => {
 	Object.keys(pageState.charts).forEach((key) => {
@@ -2082,14 +2073,13 @@ const destroyCharts = () => {
 	});
 };
 
-const hidePage = () => {
+const closeDashboardPage = () => hidePage(dom.section, () => {
 	pageState.active = false;
-	dom.section.classList.remove('active');
 	stopDashboardStream();
 	resumeRefreshAndHideCrosshairs(false);
 	unbindGlobalListeners();
 	destroyCharts();
-};
+});
 
 export const bootDashboardPage = () => {
 	pageState.requestedMinutes = readStoredMinutes();
@@ -2106,7 +2096,7 @@ export const bootDashboardPage = () => {
 	}
 	bindEvents();
 	return {
-		showPage,
-		hidePage,
+		showPage: openDashboardPage,
+		hidePage: closeDashboardPage,
 	};
 };

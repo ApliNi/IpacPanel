@@ -1,6 +1,7 @@
 package instancefs
 
 import (
+	cfg "IpacPanel/controller/src/config"
 	"IpacPanel/controller/src/msg"
 	"context"
 	"errors"
@@ -15,24 +16,6 @@ type ExtractDirCache struct {
 	fs       *InstanceFS
 	rootPath string
 	dirs     map[string]map[string]struct{}
-}
-
-func (fs *InstanceFS) ResolveExtractSource(relativePath string) (SafePath, os.FileInfo, error) {
-	safePath, err := fs.ResolveRequired(relativePath)
-	if err != nil {
-		return SafePath{}, nil, err
-	}
-	info, err := os.Stat(safePath.AbsPath())
-	if err != nil {
-		return SafePath{}, nil, &PathAccessError{Kind: PathAccessErrorStat, Err: err}
-	}
-	if err := fs.ensureResolvedPathWithinRoot(safePath.AbsPath()); err != nil {
-		return SafePath{}, nil, &PathAccessError{Kind: PathAccessErrorWithinRoot, Err: err}
-	}
-	if info.IsDir() {
-		return SafePath{}, nil, &PathAccessError{Kind: PathAccessErrorDirectory, Err: errors.New(msg.TargetIsDirectory)}
-	}
-	return safePath, info, nil
 }
 
 func (fs *InstanceFS) ResolveExtractTarget(relativePath string, extractHere bool, overwrite bool) (SafePath, error) {
@@ -51,7 +34,7 @@ func (fs *InstanceFS) ResolveExtractTarget(relativePath string, extractHere bool
 		if !info.IsDir() {
 			return SafePath{}, errors.New(msg.DestinationNotDirectory)
 		}
-		if err := fs.ensureResolvedPathWithinRoot(targetPath.AbsPath()); err != nil {
+		if err := fs.ensureWithinRoot(targetPath.AbsPath(), false); err != nil {
 			return SafePath{}, err
 		}
 		if err := EnsurePathComponentsWithinRoot(fs.rootPath, targetPath.AbsPath(), true); err != nil {
@@ -65,18 +48,18 @@ func (fs *InstanceFS) ResolveExtractTarget(relativePath string, extractHere bool
 			if !info.IsDir() {
 				return SafePath{}, errors.New(msg.DestinationNotDirectory)
 			}
-			if err := fs.ensureResolvedPathWithinRoot(targetPath.AbsPath()); err != nil {
+			if err := fs.ensureWithinRoot(targetPath.AbsPath(), false); err != nil {
 				return SafePath{}, err
 			}
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return SafePath{}, err
 		} else {
-			if err := fs.ensureNewPathWithinRoot(targetPath.AbsPath()); err != nil {
+			if err := fs.ensureWithinRoot(targetPath.AbsPath(), true); err != nil {
 				return SafePath{}, err
 			}
 		}
 	} else {
-		if err := fs.ensureNewPathWithinRoot(targetPath.AbsPath()); err != nil {
+		if err := fs.ensureWithinRoot(targetPath.AbsPath(), true); err != nil {
 			return SafePath{}, err
 		}
 		if _, err := os.Stat(targetPath.AbsPath()); err == nil {
@@ -146,7 +129,7 @@ func (fs *InstanceFS) ResolveExtractOutputPath(baseDir string, entryName string)
 		if part == "" || part == "." {
 			continue
 		}
-		if part == ".." || strings.HasSuffix(part, ".") || IsWindowsReservedDeviceName(part) {
+		if part == ".." || strings.HasSuffix(part, ".") || cfg.IsWindowsReservedDeviceName(part) {
 			return "", ErrArchiveInvalidPath
 		}
 	}
@@ -164,9 +147,6 @@ func (fs *InstanceFS) ResolveExtractOutputPath(baseDir string, entryName string)
 
 func (fs *InstanceFS) EnsureExtractDirectory(baseDir string, dst string, dirCache *ExtractDirCache) error {
 	if err := EnsurePathComponentsWithinRoot(fs.rootPath, dst, false); err != nil {
-		return ErrArchiveInvalidPath
-	}
-	if err := EnsurePathComponentsWithinRoot(baseDir, dst, true); err != nil {
 		return ErrArchiveInvalidPath
 	}
 	if err := dirCache.Ensure(baseDir, dst); err != nil {
@@ -212,46 +192,7 @@ func (fs *InstanceFS) WriteExtractedFile(ctx context.Context, baseDir string, ds
 		_ = temp.Close()
 		_ = os.Remove(tempPath)
 	}()
-	var copyErr error
-	var totalWritten int64
-	for {
-		select {
-		case <-ctx.Done():
-			copyErr = ctx.Err()
-		default:
-		}
-		if copyErr != nil {
-			break
-		}
-		n, readErr := src.Read(buffer)
-		if n > 0 {
-			select {
-			case <-ctx.Done():
-				copyErr = ctx.Err()
-			default:
-			}
-			if copyErr != nil {
-				break
-			}
-			written, writeErr := temp.Write(buffer[:n])
-			if writeErr != nil {
-				copyErr = writeErr
-				break
-			}
-			if written != n {
-				copyErr = io.ErrShortWrite
-				break
-			}
-			totalWritten += int64(written)
-		}
-		if readErr != nil {
-			if errors.Is(readErr, io.EOF) {
-				break
-			}
-			copyErr = readErr
-			break
-		}
-	}
+	totalWritten, copyErr := copyWithContext(ctx, temp, src, buffer)
 	if copyErr != nil {
 		return totalWritten, copyErr
 	}
@@ -261,10 +202,7 @@ func (fs *InstanceFS) WriteExtractedFile(ctx context.Context, baseDir string, ds
 	if err := temp.Close(); err != nil {
 		return totalWritten, err
 	}
-	if err := EnsurePathComponentsWithinRoot(baseDir, dst, false); err != nil {
-		return totalWritten, ErrArchiveInvalidPath
-	}
-	if err := CommitAtomicTempFileWithinRoot(fs.rootPath, tempPath, dst, overwrite); err != nil {
+	if _, err := CommitAtomicTempFileWithinRoot(fs.rootPath, tempPath, dst, overwrite); err != nil {
 		if errors.Is(err, ErrPathOutsideInstanceRoot) {
 			return totalWritten, ErrArchiveInvalidPath
 		}

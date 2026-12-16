@@ -1,5 +1,5 @@
 import { mainModalOverlay, state } from "../ui.js";
-import { DEFAULT_UI_REFRESH_INTERVAL_MS, clearTimer, closeAnimatedModal, formatFileSize, getUploadErrorText, openAnimatedModal, setActionsDisabled, withActionsDisabled } from '../utils/utils.js';
+import { DEFAULT_UI_REFRESH_INTERVAL_MS, clearTimer, closeAnimatedModal, delay, formatFileSize, getUploadErrorText, openAnimatedModal, setActionsDisabled, withActionsDisabled } from '../utils/utils.js';
 import { abortFileUpload, completeFileUploadWithRetry, createDirectory, createTextFileAdaptive, initFileUpload, uploadFileChunk } from '../api/file.js';
 import { showAlert, showConfirm } from './dialog.js';
 import { applyFileUploadFolderGroupView, applyFileUploadItemView, buildFileUploadFolderGroupNode, buildFileUploadItemNode, computeFolderGroupAggregates, renderFileUploadSummaryText } from './fileUploadView.js';
@@ -958,10 +958,6 @@ const updateUploadItemProgress = (item, loaded, status) => {
     });
 };
 
-const waitFileUploadRetryDelay = (delay) => new Promise((resolve) => {
-    window.setTimeout(resolve, Math.max(0, delay || 0));
-});
-
 const normalizeUploadRelativePath = (path) => String(path || '')
 	.replaceAll('\\', '/')
 	.split('/')
@@ -1155,10 +1151,9 @@ const scheduleFolderScanDomUpdate = () => {
 	}, DEFAULT_UI_REFRESH_INTERVAL_MS);
 };
 
-/** 使用 FileSystemEntry API 迭代遍历目录树, 分批报告进度 */
-const scanEntryTree = async (entry, groupItem) => {
+const scanFolderTree = async (rootItem, groupItem, access) => {
 	const controller = modalState.fileUploadScanControllers.get(groupItem.id);
-	const queue = [{ entry, path: entry.name }];
+	const queue = [{ item: rootItem, path: rootItem.name }];
 	let batch = [];
 	let scannedCount = 0;
 	let scannedSize = 0;
@@ -1168,23 +1163,24 @@ const scanEntryTree = async (entry, groupItem) => {
 		if (controller && controller.signal && controller.signal.aborted) break;
 
 		const current = queue.shift();
-		if (current.entry.isFile) {
-			const file = await readEntryFile(current.entry);
+		const { isFile, isDirectory } = access.describe(current.item);
+		if (isFile) {
+			const file = await access.getFile(current.item);
 			batch.push({ file, relativePath: current.path });
 			scannedCount += 1;
 			scannedSize += file.size;
-		} else if (current.entry.isDirectory) {
+		} else if (isDirectory) {
 			dirsFound.add(current.path);
-			const children = await readAllDirectoryEntries(current.entry.createReader());
+			const children = await access.getChildren(current.item);
 			for (const child of children) {
-				queue.push({ entry: child, path: `${current.path}/${child.name}` });
+				queue.push({ item: child, path: `${current.path}/${child.name || ''}` });
 			}
 		}
 
 		if (batch.length >= FOLDER_SCAN_BATCH_SIZE) {
 			handleFolderScanBatch(groupItem, { files: batch, scannedCount, scannedSize });
 			batch = [];
-			await new Promise((r) => setTimeout(r, 0));
+			await delay(0);
 		}
 	}
 
@@ -1195,43 +1191,22 @@ const scanEntryTree = async (entry, groupItem) => {
 	handleFolderScanComplete(groupItem, dirsFound);
 };
 
-/** 使用 FileSystemHandle API 迭代遍历目录树, 分批报告进度 */
-const scanHandleTree = async (handle, groupItem) => {
-	const controller = modalState.fileUploadScanControllers.get(groupItem.id);
-	const queue = [{ handle, path: handle.name }];
-	let batch = [];
-	let scannedCount = 0;
-	let scannedSize = 0;
-	const dirsFound = new Set();
+const entryTreeAccess = {
+	describe: (entry) => ({ isFile: !!entry.isFile, isDirectory: !!entry.isDirectory }),
+	getFile: (entry) => readEntryFile(entry),
+	getChildren: (entry) => readAllDirectoryEntries(entry.createReader()),
+};
 
-	while (queue.length > 0) {
-		if (controller && controller.signal && controller.signal.aborted) break;
-
-		const current = queue.shift();
-		if (current.handle.kind === 'file') {
-			const file = await current.handle.getFile();
-			batch.push({ file, relativePath: current.path });
-			scannedCount += 1;
-			scannedSize += file.size;
-		} else if (current.handle.kind === 'directory') {
-			dirsFound.add(current.path);
-			for await (const child of current.handle.values()) {
-				queue.push({ handle: child, path: `${current.path}/${child.name}` });
-			}
+const handleTreeAccess = {
+	describe: (handle) => ({ isFile: handle.kind === 'file', isDirectory: handle.kind === 'directory' }),
+	getFile: (handle) => handle.getFile(),
+	async getChildren(handle) {
+		const children = [];
+		for await (const child of handle.values()) {
+			children.push(child);
 		}
-
-		if (batch.length >= FOLDER_SCAN_BATCH_SIZE) {
-			handleFolderScanBatch(groupItem, { files: batch, scannedCount, scannedSize });
-			batch = [];
-			await new Promise((r) => setTimeout(r, 0));
-		}
-	}
-
-	if (batch.length > 0) {
-		handleFolderScanBatch(groupItem, { files: batch, scannedCount, scannedSize });
-	}
-
-	handleFolderScanComplete(groupItem, dirsFound);
+		return children;
+	},
 };
 
 const createPlainUploadItem = (file, index) => ({
@@ -1488,8 +1463,8 @@ const readDroppedUploadItems = async (dataTransfer) => {
 		modalState.fileUploadScanControllers.set(groupItem.id, controller);
 
 		const scanFn = job.type === 'entry'
-			? () => scanEntryTree(job.entry, groupItem)
-			: () => scanHandleTree(job.handle, groupItem);
+			? () => scanFolderTree(job.entry, groupItem, entryTreeAccess)
+			: () => scanFolderTree(job.handle, groupItem, handleTreeAccess);
 
 		const scanPromise = scanFn().catch((error) => {
 			if (error && error.name === 'AbortError') return;
@@ -1525,7 +1500,7 @@ const uploadFileChunkWithRetry = async (instanceName, uploadId, index, chunk, on
             if (attempt >= maxAttempts) {
                 break;
             }
-            await waitFileUploadRetryDelay(modalState.fileUploadChunkRetryDelay);
+            await delay(modalState.fileUploadChunkRetryDelay);
         }
     }
 

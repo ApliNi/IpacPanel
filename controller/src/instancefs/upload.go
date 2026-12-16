@@ -2,8 +2,6 @@ package instancefs
 
 import (
 	"IpacPanel/controller/src/atomic/file"
-	"IpacPanel/controller/src/compat"
-	daemoncompat "IpacPanel/daemon/compat"
 	"IpacPanel/controller/src/msg"
 	"errors"
 	"os"
@@ -13,16 +11,11 @@ import (
 
 type UploadTarget struct {
 	dirRel     string
-	fileName   string
 	targetPath string
 }
 
 func (t UploadTarget) DirRel() string {
 	return t.dirRel
-}
-
-func (t UploadTarget) FileName() string {
-	return t.fileName
 }
 
 func (t UploadTarget) TargetPath() string {
@@ -70,7 +63,7 @@ func (fs *InstanceFS) ResolveUploadTarget(dirPath string, fileName string) (Uplo
 		}
 	}
 	targetPath := filepath.Join(targetDir, fileName)
-	return UploadTarget{dirRel: safeDir.RelSlash(), fileName: fileName, targetPath: targetPath}, nil
+	return UploadTarget{dirRel: safeDir.RelSlash(), targetPath: targetPath}, nil
 }
 
 func (fs *InstanceFS) EnsureUploadTargetDirectory(target UploadTarget) error {
@@ -84,7 +77,7 @@ func (fs *InstanceFS) EnsureUploadTargetDirectory(target UploadTarget) error {
 	if err := EnsureDirectoryStepwise(fs.rootPath, targetDir, 0755); err != nil {
 		return err
 	}
-	if err := fs.ensureResolvedPathWithinRoot(targetDir); err != nil {
+	if err := fs.ensureWithinRoot(targetDir, false); err != nil {
 		return &PathAccessError{Kind: PathAccessErrorWithinRoot, Err: err}
 	}
 	return nil
@@ -115,17 +108,7 @@ func (fs *InstanceFS) CheckUploadTargetFile(target UploadTarget, overwrite bool)
 
 func (fs *InstanceFS) OpenRegisteredUploadAtomicFile(target UploadTarget, mode os.FileMode) (*os.File, string, error) {
 	targetPath := strings.TrimSpace(target.TargetPath())
-	if targetPath == "" {
-		return nil, "", errors.New(msg.TargetPathEmpty)
-	}
-	if err := EnsurePathComponentsWithinRoot(fs.rootPath, targetPath, false); err != nil {
-		return nil, "", err
-	}
-	dir := filepath.Dir(targetPath)
-	if dir == "" {
-		dir = "."
-	}
-	if err := EnsureDirectoryStepwise(fs.rootPath, dir, 0755); err != nil {
+	if err := prepareAtomicTarget(fs.rootPath, targetPath); err != nil {
 		return nil, "", err
 	}
 	tmp, tmpPath, err := file.CreateRegisteredTempFileForTarget(targetPath, mode)
@@ -141,54 +124,5 @@ func (fs *InstanceFS) OpenRegisteredUploadAtomicFile(target UploadTarget, mode o
 }
 
 func (fs *InstanceFS) CommitRegisteredUploadFile(tempPath string, target UploadTarget, overwrite bool) (bool, error) {
-	tempPath = strings.TrimSpace(tempPath)
-	targetPath := strings.TrimSpace(target.TargetPath())
-	if tempPath == "" || targetPath == "" {
-		return false, errors.New(msg.TempPathAndTargetPathRequired)
-	}
-	if err := EnsurePathComponentsWithinRoot(fs.rootPath, tempPath, true); err != nil {
-		return false, err
-	}
-	if err := EnsurePathComponentsWithinRoot(fs.rootPath, targetPath, false); err != nil {
-		return false, err
-	}
-	if info, err := os.Lstat(targetPath); err == nil {
-		if info.Mode()&os.ModeSymlink != 0 {
-			return false, ErrPathOutsideInstanceRoot
-		}
-		if info.IsDir() {
-			return false, ErrUploadTargetIsDirectory
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return false, err
-	}
-	stageInfo, err := os.Lstat(tempPath)
-	if err != nil {
-		return false, err
-	}
-
-	if overwrite {
-		if err := daemoncompat.ReplaceFileAtomic(tempPath, targetPath); err != nil {
-			if !errors.Is(err, os.ErrNotExist) {
-				return false, err
-			}
-			if renameErr := compat.RenameNoReplace(tempPath, targetPath); renameErr != nil {
-				return false, renameErr
-			}
-		}
-	} else {
-		if err := compat.RenameNoReplace(tempPath, targetPath); err != nil {
-			return false, err
-		}
-	}
-
-	committed := true
-	if err := EnsurePathComponentsWithinRoot(fs.rootPath, targetPath, true); err != nil {
-		_ = removeCommittedFileIfSame(targetPath, stageInfo)
-		return false, err
-	}
-	if err := file.SyncDir(filepath.Dir(targetPath)); err != nil {
-		return committed, err
-	}
-	return committed, nil
+	return CommitAtomicTempFileWithinRoot(fs.rootPath, tempPath, target.TargetPath(), overwrite)
 }

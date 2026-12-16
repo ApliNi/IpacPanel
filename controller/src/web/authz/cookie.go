@@ -12,39 +12,36 @@ const (
 )
 
 type CookieManager struct {
-	AuthCookieName string
-	CSRFCookieName string
-	MaxAge         int
 	OriginResolver *OriginResolver
 }
 
 func NewCookieManager(originResolver *OriginResolver) *CookieManager {
-	return &CookieManager{AuthCookieName: DefaultAuthCookieName, CSRFCookieName: DefaultCSRFCookieName, MaxAge: DefaultCookieMaxAge, OriginResolver: originResolver}
+	return &CookieManager{OriginResolver: originResolver}
 }
 
 func (m *CookieManager) AuthTokenWithPresence(r *http.Request) (string, bool) {
-	return m.cookieTokenWithPresence(r, m.authCookieName())
+	return m.cookieTokenWithPresence(r, DefaultAuthCookieName)
 }
 
 func (m *CookieManager) CSRFToken(r *http.Request) string {
-	return m.cookieToken(r, m.csrfCookieName())
+	return m.cookieToken(r, DefaultCSRFCookieName)
 }
 
 func (m *CookieManager) WriteAuthCookie(w http.ResponseWriter, r *http.Request, token string) {
-	m.writeCookie(w, r, m.authCookieName(), token, true, m.maxAge())
+	m.writeCookie(w, r, DefaultAuthCookieName, token, true, DefaultCookieMaxAge)
 }
 
 func (m *CookieManager) WriteCSRFCookie(w http.ResponseWriter, r *http.Request, token string) {
 	// CSRF cookie must stay JS-readable so the frontend can mirror it into X-CSRF-Token.
-	m.writeCookie(w, r, m.csrfCookieName(), token, false, m.maxAge())
+	m.writeCookie(w, r, DefaultCSRFCookieName, token, false, DefaultCookieMaxAge)
 }
 
 func (m *CookieManager) ClearAuthCookie(w http.ResponseWriter, r *http.Request) {
-	m.writeCookie(w, r, m.authCookieName(), "", true, -1)
+	m.writeCookie(w, r, DefaultAuthCookieName, "", true, -1)
 }
 
 func (m *CookieManager) ClearCSRFCookie(w http.ResponseWriter, r *http.Request) {
-	m.writeCookie(w, r, m.csrfCookieName(), "", false, -1)
+	m.writeCookie(w, r, DefaultCSRFCookieName, "", false, -1)
 }
 
 func (m *CookieManager) EnsureCSRFCookie(w http.ResponseWriter, r *http.Request) (string, error) {
@@ -87,30 +84,5 @@ func (m *CookieManager) writeCookie(w http.ResponseWriter, r *http.Request, name
 }
 
 func (m *CookieManager) secure(r *http.Request) bool {
-	resolver := m.OriginResolver
-	if resolver == nil {
-		resolver = NewOriginResolver()
-	}
-	return resolver.IsExternalHTTPS(r)
-}
-
-func (m *CookieManager) authCookieName() string {
-	if strings.TrimSpace(m.AuthCookieName) == "" {
-		return DefaultAuthCookieName
-	}
-	return strings.TrimSpace(m.AuthCookieName)
-}
-
-func (m *CookieManager) csrfCookieName() string {
-	if strings.TrimSpace(m.CSRFCookieName) == "" {
-		return DefaultCSRFCookieName
-	}
-	return strings.TrimSpace(m.CSRFCookieName)
-}
-
-func (m *CookieManager) maxAge() int {
-	if m.MaxAge <= 0 {
-		return DefaultCookieMaxAge
-	}
-	return m.MaxAge
+	return m.OriginResolver.IsExternalHTTPS(r)
 }

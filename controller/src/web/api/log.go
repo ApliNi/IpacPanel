@@ -5,14 +5,8 @@ import (
 	"IpacPanel/controller/src/msg"
 	web "IpacPanel/controller/src/web"
 	"IpacPanel/controller/src/web/authz"
-	"fmt"
 	"net/http"
 	"strings"
-)
-
-const (
-	logQueryLimitMin = 1
-	logQueryLimitMax = logbuf.MaxEntries * 2
 )
 
 type logGetRequest struct {
@@ -29,19 +23,15 @@ type logGetResponse struct {
 }
 
 func HandleApiLogGet(w http.ResponseWriter, r *http.Request) {
-	authedUser, ok := authz.DefaultRuntime.CurrentAuthUser(r)
-	if !ok {
-		web.WriteUnauthorized(w)
-		return
-	}
+	authedUser := web.MustUser(r)
 	var req logGetRequest
-	if !web.DecodeJSONBody(w, r, &req) {
+	if !web.DecodeJSONBody(w, r, &req, 0) {
 		return
 	}
 
 	filter := logbufVisibleFilter(authedUser)
 	if instance := strings.TrimSpace(req.Instance); instance != "" {
-		if !authz.DefaultRuntime.CanAccessInstance(authedUser, instance) {
+		if !authz.CanAccessInstance(authedUser, instance) {
 			web.WriteAPIError(w, http.StatusForbidden, msg.Forbidden, nil)
 			return
 		}
@@ -49,20 +39,14 @@ func HandleApiLogGet(w http.ResponseWriter, r *http.Request) {
 		filter.Instance = instance
 	}
 	levelSet, err := logbuf.NormalizeLevelSet(req.Levels)
-	if err != nil {
-		web.WriteAPIError(w, http.StatusBadRequest, msg.LogQueryFailed, err)
+	if writeError(w, http.StatusBadRequest, msg.LogQueryFailed, err) {
 		return
 	}
 	filter.Levels = levelSet
 
-	limit := req.Limit
-	if limit < logQueryLimitMin || limit > logQueryLimitMax {
-		web.WriteAPIError(w, http.StatusBadRequest, fmt.Sprintf(msg.LogQueryLimitInvalidFmt, logQueryLimitMin, logQueryLimitMax), nil)
-		return
-	}
-	entries, total, err := logbuf.Snapshot(req.BeforeSeq, limit, filter)
+	entries, total, err := logbuf.Snapshot(req.BeforeSeq, req.Limit, filter)
 	if err != nil {
-		web.WriteAPIError(w, http.StatusBadRequest, msg.LogQueryFailed, err)
+		web.WriteAPIError(w, http.StatusBadRequest, err.Error(), err)
 		return
 	}
 	web.WriteOK(w, logGetResponse{

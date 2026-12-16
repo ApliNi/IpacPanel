@@ -20,11 +20,6 @@ func writeRequestEntityTooLarge(w http.ResponseWriter, r *http.Request) {
 }
 
 func WithMaxRequestBody(next http.Handler) http.Handler {
-	if next == nil {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			http.NotFound(w, r)
-		})
-	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Only enforce on requests that may include a body.
 		switch r.Method {

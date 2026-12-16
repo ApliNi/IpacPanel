@@ -1,7 +1,9 @@
 package logbuf
 
 import (
+	"IpacPanel/controller/src/msg"
 	"errors"
+	"fmt"
 	"strings"
 )
 
@@ -31,12 +33,20 @@ func (f Filter) match(entry Entry) bool {
 	return true
 }
 
-var errLimitOutOfRange = errors.New("运行日志拉取数量超出范围")
-
 const (
 	limitMin = 1
 	limitMax = MaxEntries * 2
 )
+
+// LimitOutOfRangeError 表示快照拉取数量超出允许范围.
+type LimitOutOfRangeError struct {
+	Min int
+	Max int
+}
+
+func (e *LimitOutOfRangeError) Error() string {
+	return fmt.Sprintf(msg.LogQueryLimitInvalidFmt, e.Min, e.Max)
+}
 
 // NormalizeLevelSet 将级别列表转换为过滤集合, 空白项被忽略.
 // WARN 与 ERROR 合并, 传入 warn 或 error 时均包含 error 与 warn.
@@ -48,7 +58,7 @@ func NormalizeLevelSet(levels []string) (map[string]struct{}, error) {
 			continue
 		}
 		if !validLevel(level) {
-			return nil, errors.New("日志级别无效")
+			return nil, errors.New(msg.LogLevelInvalid)
 		}
 		if level == LevelWarn || level == LevelError {
 			set[LevelError] = struct{}{}
@@ -126,7 +136,7 @@ func resolveFilterBuffers(filter Filter) (bool, bool) {
 // 当同时包含两类日志时, 按时间/seq 倒序归并两个缓冲区.
 func Snapshot(beforeSeq uint64, limit int, filter Filter) ([]Entry, int, error) {
 	if limit < limitMin || limit > limitMax {
-		return nil, 0, errLimitOutOfRange
+		return nil, 0, &LimitOutOfRangeError{Min: limitMin, Max: limitMax}
 	}
 
 	mu.RLock()
@@ -154,63 +164,66 @@ func Snapshot(beforeSeq uint64, limit int, filter Filter) ([]Entry, int, error) 
 		}
 	}
 
+	total := countLocked(filter, includeError, includeInfo, endE, endI)
+	return mergedEntriesLocked(filter, includeError, includeInfo, true, errorBuf.start, endE, infoBuf.start, endI, limit), total, nil
+}
+
+func countLocked(filter Filter, includeError bool, includeInfo bool, endError int, endInfo int) int {
 	total := 0
 	if includeError {
-		for i := errorBuf.start; i < endE; i += 1 {
+		for i := errorBuf.start; i < endError; i += 1 {
 			if filter.match(errorBuf.entries[i]) {
 				total += 1
 			}
 		}
 	}
 	if includeInfo {
-		for i := infoBuf.start; i < endI; i += 1 {
+		for i := infoBuf.start; i < endInfo; i += 1 {
 			if filter.match(infoBuf.entries[i]) {
 				total += 1
 			}
 		}
 	}
+	return total
+}
 
-	result := make([]Entry, 0, min(limit, total))
-	ptrE := endE - 1
-	ptrI := endI - 1
-
+func mergedEntriesLocked(filter Filter, includeError bool, includeInfo bool, reverse bool, startError int, endError int, startInfo int, endInfo int, limit int) []Entry {
+	result := make([]Entry, 0, min(limit, 16))
+	ptrE, ptrI := startError, startInfo
+	step := 1
+	if reverse {
+		ptrE, ptrI = endError-1, endInfo-1
+		step = -1
+	}
 	for len(result) < limit {
-		hasE := includeError && ptrE >= errorBuf.start
-		hasI := includeInfo && ptrI >= infoBuf.start
-
+		hasE := includeError && ptrE >= startError && ptrE < endError
+		hasI := includeInfo && ptrI >= startInfo && ptrI < endInfo
 		if !hasE && !hasI {
 			break
 		}
-
+		takeError := hasE
 		if hasE && hasI {
-			if errorBuf.entries[ptrE].Seq >= infoBuf.entries[ptrI].Seq {
-				entry := errorBuf.entries[ptrE]
-				ptrE -= 1
-				if filter.match(entry) {
-					result = append(result, entry)
-				}
+			if reverse {
+				takeError = errorBuf.entries[ptrE].Seq >= infoBuf.entries[ptrI].Seq
 			} else {
-				entry := infoBuf.entries[ptrI]
-				ptrI -= 1
-				if filter.match(entry) {
-					result = append(result, entry)
-				}
+				takeError = errorBuf.entries[ptrE].Seq <= infoBuf.entries[ptrI].Seq
 			}
-		} else if hasE {
+		}
+		if takeError {
 			entry := errorBuf.entries[ptrE]
-			ptrE -= 1
+			ptrE += step
 			if filter.match(entry) {
 				result = append(result, entry)
 			}
 		} else {
 			entry := infoBuf.entries[ptrI]
-			ptrI -= 1
+			ptrI += step
 			if filter.match(entry) {
 				result = append(result, entry)
 			}
 		}
 	}
-	return result, total, nil
+	return result
 }
 
 // Clear 清空所有缓冲, 返回被清除的总条目数.
@@ -246,45 +259,7 @@ func Since(afterSeq uint64, filter Filter) []Entry {
 		}
 	}
 
-	result := make([]Entry, 0, 16)
-	for len(result) < limitMax {
-		hasE := includeError && ptrE < len(errorBuf.entries)
-		hasI := includeInfo && ptrI < len(infoBuf.entries)
-
-		if !hasE && !hasI {
-			break
-		}
-
-		if hasE && hasI {
-			if errorBuf.entries[ptrE].Seq <= infoBuf.entries[ptrI].Seq {
-				entry := errorBuf.entries[ptrE]
-				ptrE += 1
-				if filter.match(entry) {
-					result = append(result, entry)
-				}
-			} else {
-				entry := infoBuf.entries[ptrI]
-				ptrI += 1
-				if filter.match(entry) {
-					result = append(result, entry)
-				}
-			}
-		} else if hasE {
-			entry := errorBuf.entries[ptrE]
-			ptrE += 1
-			if filter.match(entry) {
-				result = append(result, entry)
-			}
-		} else {
-			entry := infoBuf.entries[ptrI]
-			ptrI += 1
-			if filter.match(entry) {
-				result = append(result, entry)
-			}
-		}
-	}
-
-	return result
+	return mergedEntriesLocked(filter, includeError, includeInfo, false, ptrE, len(errorBuf.entries), ptrI, len(infoBuf.entries), limitMax)
 }
 
 // Count 返回缓冲中匹配 filter 的当前条目数.
@@ -293,22 +268,7 @@ func Count(filter Filter) int {
 	defer mu.RUnlock()
 
 	includeError, includeInfo := resolveFilterBuffers(filter)
-	total := 0
-	if includeError {
-		for i := errorBuf.start; i < len(errorBuf.entries); i += 1 {
-			if filter.match(errorBuf.entries[i]) {
-				total += 1
-			}
-		}
-	}
-	if includeInfo {
-		for i := infoBuf.start; i < len(infoBuf.entries); i += 1 {
-			if filter.match(infoBuf.entries[i]) {
-				total += 1
-			}
-		}
-	}
-	return total
+	return countLocked(filter, includeError, includeInfo, len(errorBuf.entries), len(infoBuf.entries))
 }
 
 // ErrorCount 返回缓冲中错误与警告条目数 (匹配 filter 实例范围).

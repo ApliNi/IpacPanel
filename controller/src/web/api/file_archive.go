@@ -5,7 +5,6 @@ import (
 	"IpacPanel/controller/src/instancefs"
 	"IpacPanel/controller/src/msg"
 	web "IpacPanel/controller/src/web"
-	"IpacPanel/controller/src/web/authz"
 
 	"archive/zip"
 	"crypto/rand"
@@ -30,9 +29,9 @@ const (
 )
 
 type fileArchiveRequest struct {
-	Instance string          `json:"instance"`
-	Include  []fileBatchRule `json:"include"`
-	Exclude  []fileBatchRule `json:"exclude"`
+	Instance string                `json:"instance"`
+	Include  []instancefs.FileRule `json:"include"`
+	Exclude  []instancefs.FileRule `json:"exclude"`
 }
 
 type fileArchiveCreateResponse struct {
@@ -47,8 +46,8 @@ type fileArchiveDownloadToken struct {
 	RootReal    string
 	ArchiveBase string
 	Filename    string
-	Include     []instancefs.ArchiveRule
-	Exclude     []instancefs.ArchiveRule
+	Include     []instancefs.FileRule
+	Exclude     []instancefs.FileRule
 	ExpiresAt   time.Time
 }
 
@@ -121,16 +120,21 @@ func archiveDebugLogf(format string, args ...interface{}) {
 	log.Printf(format, args...)
 }
 
+// archiveDebugSkipLogf 记录跳过条目的调试日志; cause 为空时省略错误内容.
+func archiveDebugSkipLogf(action string, path string, cause error) {
+	if cause == nil {
+		archiveDebugLogf(msg.ArchiveSkipLogFmt, action, path)
+		return
+	}
+	archiveDebugLogf(msg.ArchiveSkipCauseLogFmt, action, path, cause)
+}
+
 func HandleApiFileArchive(w http.ResponseWriter, r *http.Request) {
 	var req fileArchiveRequest
-	if !web.DecodeJSONBody(w, r, &req) {
+	if !web.DecodeJSONBody(w, r, &req, 0) {
 		return
 	}
-	authedUser, ok := authz.DefaultRuntime.CurrentAuthUser(r)
-	if !ok {
-		web.WriteUnauthorized(w)
-		return
-	}
+	authedUser := web.MustUser(r)
 	sp, ok := web.RequireInstanceProcessByName(w, authedUser, req.Instance)
 	if !ok {
 		return
@@ -141,36 +145,31 @@ func HandleApiFileArchive(w http.ResponseWriter, r *http.Request) {
 		web.WriteAPIError(w, http.StatusBadRequest, msg.FileBatchRulesTooMany, nil)
 		return
 	}
-	fs, err := newInstanceFS(sp)
-	if err != nil {
-		web.WriteAPIError(w, http.StatusBadRequest, msg.FilePathInvalid, err)
+	fs, err := instancefs.NewFromProcess(sp)
+	if writeError(w, http.StatusBadRequest, msg.FilePathInvalid, err) {
 		return
 	}
 	rootPath := fs.RootPath()
 	rootReal, err := fs.EvalRootReal()
-	if err != nil {
-		web.WriteAPIError(w, http.StatusBadRequest, msg.FilePathInvalid, err)
+	if writeError(w, http.StatusBadRequest, msg.FilePathInvalid, err) {
 		return
 	}
 
-	include, err := fs.ResolveArchiveRules(toInstanceArchiveRules(req.Include), true)
-	if err != nil {
-		web.WriteAPIError(w, http.StatusBadRequest, msg.FilePathInvalid, err)
+	include, err := fs.ResolveArchiveRules(req.Include, true)
+	if writeError(w, http.StatusBadRequest, msg.FilePathInvalid, err) {
 		return
 	}
 	if len(include) == 0 {
 		web.WriteAPIError(w, http.StatusBadRequest, msg.FilePathRequired, nil)
 		return
 	}
-	exclude, err := fs.ResolveArchiveRules(toInstanceArchiveRules(req.Exclude), false)
-	if err != nil {
-		web.WriteAPIError(w, http.StatusBadRequest, msg.FilePathInvalid, err)
+	exclude, err := fs.ResolveArchiveRules(req.Exclude, false)
+	if writeError(w, http.StatusBadRequest, msg.FilePathInvalid, err) {
 		return
 	}
 
 	archiveBase, archiveName, err := fs.ResolveArchiveLayout(sp.InstanceSnapshot().Name, include)
-	if err != nil {
-		web.WriteAPIError(w, http.StatusBadRequest, msg.FilePathInvalid, err)
+	if writeError(w, http.StatusBadRequest, msg.FilePathInvalid, err) {
 		return
 	}
 	token, err := archiveTokens.create(fileArchiveDownloadToken{
@@ -184,8 +183,7 @@ func HandleApiFileArchive(w http.ResponseWriter, r *http.Request) {
 		Exclude:     exclude,
 		ExpiresAt:   time.Now().Add(fileArchiveTokenTTL),
 	})
-	if err != nil {
-		web.WriteAPIError(w, http.StatusInternalServerError, msg.GenerateTokenFailed, err)
+	if writeError(w, http.StatusInternalServerError, msg.GenerateTokenFailed, err) {
 		return
 	}
 
@@ -193,11 +191,7 @@ func HandleApiFileArchive(w http.ResponseWriter, r *http.Request) {
 }
 
 func HandleApiFileArchiveDownload(w http.ResponseWriter, r *http.Request) {
-	authedUser, ok := authz.DefaultRuntime.CurrentAuthUser(r)
-	if !ok {
-		web.WriteUnauthorized(w)
-		return
-	}
+	authedUser := web.MustUser(r)
 	token := strings.TrimSpace(r.URL.Query().Get("token"))
 	archive, ok := archiveTokens.consume(token, authedUser.User)
 	if !ok {
@@ -208,7 +202,7 @@ func HandleApiFileArchiveDownload(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	fs, err := newInstanceFS(sp)
+	fs, err := instancefs.NewFromProcess(sp)
 	if err != nil {
 		web.WriteAPIError(w, http.StatusNotFound, msg.TargetNotFound, nil)
 		return
@@ -224,7 +218,7 @@ func HandleApiFileArchiveDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	web.MarkRequestAction(w, "archive-download")
-	excludes := newFileBatchExcludeMatcherFromResolved(archive.Exclude)
+	excludes := newFileBatchExcludeMatcherFromAbsoluteRules(archive.Exclude)
 
 	disposition := mime.FormatMediaType("attachment", map[string]string{"filename": archive.Filename})
 	if disposition == "" {
@@ -270,26 +264,10 @@ func HandleApiFileArchiveDownload(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func toInstanceArchiveRules(rules []fileBatchRule) []instancefs.ArchiveRule {
-	converted := make([]instancefs.ArchiveRule, 0, len(rules))
-	for _, rule := range rules {
-		converted = append(converted, instancefs.ArchiveRule{Path: rule.Path, IsDir: rule.IsDir})
-	}
-	return converted
-}
-
-func newFileBatchExcludeMatcherFromResolved(exclude []instancefs.ArchiveRule) fileBatchExcludeMatcher {
-	rules := make([]fileBatchRule, 0, len(exclude))
-	for _, rule := range exclude {
-		rules = append(rules, fileBatchRule{Path: rule.Path, IsDir: rule.IsDir})
-	}
-	return newFileBatchExcludeMatcherFromAbsoluteRules(rules)
-}
-
 func writeArchiveDirectory(r *http.Request, w http.ResponseWriter, zw *zip.Writer, buffer []byte, rootReal string, archiveBase string, dirPath string, excludes fileBatchExcludeMatcher) error {
 	err := filepath.WalkDir(dirPath, func(p string, d os.DirEntry, walkErr error) error {
 		if walkErr != nil {
-			archiveDebugLogf(msg.ArchiveSkippedWalkEntryLogFmt, p, walkErr)
+			archiveDebugSkipLogf(msg.ArchiveSkipWalkEntry, p, walkErr)
 			if d != nil && d.IsDir() {
 				return filepath.SkipDir
 			}
@@ -302,14 +280,14 @@ func writeArchiveDirectory(r *http.Request, w http.ResponseWriter, zw *zip.Write
 		}
 		info, err := d.Info()
 		if err != nil {
-			archiveDebugLogf(msg.ArchiveSkippedStatEntryLogFmt, p, err)
+			archiveDebugSkipLogf(msg.ArchiveSkipStatEntry, p, err)
 			if d.IsDir() {
 				return filepath.SkipDir
 			}
 			return nil
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
-			archiveDebugLogf(msg.ArchiveSkippedSymlinkEntryLogFmt, p)
+			archiveDebugSkipLogf(msg.ArchiveSkipSymlinkEntry, p, nil)
 			if d.IsDir() {
 				return filepath.SkipDir
 			}
@@ -344,13 +322,13 @@ func writeArchiveDirectory(r *http.Request, w http.ResponseWriter, zw *zip.Write
 func writeArchiveDirEntry(w http.ResponseWriter, zw *zip.Writer, archiveBase string, dirPath string, info os.FileInfo) error {
 	entryName, ok := instancefs.SafeArchiveEntryName(archiveBase, dirPath)
 	if !ok {
-		archiveDebugLogf(msg.ArchiveSkippedUnsafeDirectoryEntryLogFmt, dirPath)
+		archiveDebugSkipLogf(msg.ArchiveSkipUnsafeDir, dirPath, nil)
 		return nil
 	}
 	entryName = ensureTrailingSlash(entryName)
 	header, err := zip.FileInfoHeader(info)
 	if err != nil {
-		archiveDebugLogf(msg.ArchiveSkippedDirectoryHeaderLogFmt, dirPath, err)
+		archiveDebugSkipLogf(msg.ArchiveSkipDirectoryHead, dirPath, err)
 		return nil
 	}
 	header.Name = entryName
@@ -366,11 +344,11 @@ func writeArchiveDirEntry(w http.ResponseWriter, zw *zip.Writer, archiveBase str
 func writeArchiveFile(w http.ResponseWriter, zw *zip.Writer, buffer []byte, rootReal string, archiveBase string, filePath string) error {
 	info, err := os.Lstat(filePath)
 	if err != nil {
-		archiveDebugLogf(msg.ArchiveSkippedStatFileLogFmt, filePath, err)
+		archiveDebugSkipLogf(msg.ArchiveSkipStatFile, filePath, err)
 		return nil
 	}
 	if info.Mode()&os.ModeSymlink != 0 || info.IsDir() {
-		archiveDebugLogf(msg.ArchiveSkippedNonRegularFileLogFmt, filePath)
+		archiveDebugSkipLogf(msg.ArchiveSkipNonRegular, filePath, nil)
 		return nil
 	}
 	return writeArchiveFileWithInfo(w, zw, buffer, rootReal, archiveBase, filePath, info)
@@ -378,41 +356,41 @@ func writeArchiveFile(w http.ResponseWriter, zw *zip.Writer, buffer []byte, root
 
 func writeArchiveFileWithInfo(w http.ResponseWriter, zw *zip.Writer, buffer []byte, rootReal string, archiveBase string, filePath string, info os.FileInfo) error {
 	if err := instancefs.EnsureArchiveFileWithinRootStatic(rootReal, filePath); err != nil {
-		archiveDebugLogf(msg.ArchiveSkippedEscapedFilePathLogFmt, filePath, err)
+		archiveDebugSkipLogf(msg.ArchiveSkipEscapedPath, filePath, err)
 		return nil
 	}
 	file, err := os.Open(filePath)
 	if err != nil {
-		archiveDebugLogf(msg.ArchiveSkippedOpenFileLogFmt, filePath, err)
+		archiveDebugSkipLogf(msg.ArchiveSkipOpenFile, filePath, err)
 		return nil
 	}
 	defer file.Close()
 	openedInfo, err := file.Stat()
 	if err != nil {
-		archiveDebugLogf(msg.ArchiveSkippedOpenedFileStatLogFmt, filePath, err)
+		archiveDebugSkipLogf(msg.ArchiveSkipOpenedStat, filePath, err)
 		return nil
 	}
 	latestInfo, err := os.Lstat(filePath)
 	if err != nil {
-		archiveDebugLogf(msg.ArchiveSkippedLatestFileStatLogFmt, filePath, err)
+		archiveDebugSkipLogf(msg.ArchiveSkipLatestStat, filePath, err)
 		return nil
 	}
 	if latestInfo.Mode()&os.ModeSymlink != 0 || !latestInfo.Mode().IsRegular() || !openedInfo.Mode().IsRegular() || !os.SameFile(openedInfo, latestInfo) {
-		archiveDebugLogf(msg.ArchiveSkippedChangedOrNonRegularFileLogFmt, filePath)
+		archiveDebugSkipLogf(msg.ArchiveSkipChangedFile, filePath, nil)
 		return nil
 	}
 	if err := instancefs.EnsureArchiveFileWithinRootStatic(rootReal, filePath); err != nil {
-		archiveDebugLogf(msg.ArchiveSkippedEscapedOpenedFilePathLogFmt, filePath, err)
+		archiveDebugSkipLogf(msg.ArchiveSkipOpenedEscaped, filePath, err)
 		return nil
 	}
 	entryName, ok := instancefs.SafeArchiveEntryName(archiveBase, filePath)
 	if !ok {
-		archiveDebugLogf(msg.ArchiveSkippedUnsafeFileEntryLogFmt, filePath)
+		archiveDebugSkipLogf(msg.ArchiveSkipUnsafeFile, filePath, nil)
 		return nil
 	}
 	header, err := zip.FileInfoHeader(info)
 	if err != nil {
-		archiveDebugLogf(msg.ArchiveSkippedFileHeaderLogFmt, filePath, err)
+		archiveDebugSkipLogf(msg.ArchiveSkipFileHeader, filePath, err)
 		return nil
 	}
 	header.Name = entryName

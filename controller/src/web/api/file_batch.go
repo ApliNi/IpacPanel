@@ -4,7 +4,6 @@ import (
 	"IpacPanel/controller/src/instancefs"
 	"IpacPanel/controller/src/msg"
 	process "IpacPanel/controller/src/process"
-	"IpacPanel/controller/src/web/authz"
 
 	web "IpacPanel/controller/src/web"
 
@@ -13,7 +12,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -36,7 +34,7 @@ func cleanAndEnsureDirSlash(p string) string {
 	if pp == "" {
 		return ""
 	}
-	pp = cleanFileBatchMatcherPath(pp)
+	pp = instancefs.NormalizePathForCompare(pp)
 	sep := string(filepath.Separator)
 	if !strings.HasSuffix(pp, sep) {
 		pp += sep
@@ -44,36 +42,19 @@ func cleanAndEnsureDirSlash(p string) string {
 	return pp
 }
 
-func cleanFileBatchMatcherPath(p string) string {
-	clean := filepath.Clean(p)
-	if runtime.GOOS == "windows" {
-		clean = strings.ToLower(clean)
-	}
-	return clean
-}
-
-func isSameOrSubDir(parentDir string, candidateDir string) bool {
-	parent := cleanAndEnsureDirSlash(parentDir)
-	cand := cleanAndEnsureDirSlash(candidateDir)
-	if parent == "" || cand == "" {
-		return false
-	}
-	return strings.HasPrefix(cand, parent)
-}
-
-func newFileBatchExcludeMatcherFromAbsoluteRules(exclude []fileBatchRule) fileBatchExcludeMatcher {
+func newFileBatchExcludeMatcherFromAbsoluteRules(exclude []instancefs.FileRule) fileBatchExcludeMatcher {
 	matcher := fileBatchExcludeMatcher{files: make(map[string]struct{})}
 	for _, r := range exclude {
 		rp := strings.TrimSpace(r.Path)
 		if rp == "" {
 			continue
 		}
-		rp = cleanFileBatchMatcherPath(rp)
+		rp = instancefs.NormalizePathForCompare(rp)
 		if r.IsDir {
 			matcher.dirs = append(matcher.dirs, cleanAndEnsureDirSlash(rp))
 			continue
 		}
-		matcher.files[cleanFileBatchMatcherPath(rp)] = struct{}{}
+		matcher.files[instancefs.NormalizePathForCompare(rp)] = struct{}{}
 	}
 	return matcher
 }
@@ -90,7 +71,7 @@ func resolveFileBatchExcludeAbsolutePath(sp *process.InstanceProcess, rootPath s
 	osPath := strings.ReplaceAll(rulePath, "\\", string(filepath.Separator))
 	osPath = strings.ReplaceAll(osPath, "/", string(filepath.Separator))
 	if !filepath.IsAbs(osPath) {
-		_, rel, err := resolveInstanceFilePath(sp, rulePath)
+		_, rel, err := instancefs.ResolveInstanceFilePath(sp, rulePath)
 		if err != nil {
 			return "", err
 		}
@@ -98,7 +79,7 @@ func resolveFileBatchExcludeAbsolutePath(sp *process.InstanceProcess, rootPath s
 		if rel != "" {
 			excludeAbs = filepath.Join(rootPath, filepath.FromSlash(rel))
 		}
-		if err := ensurePathComponentsWithinRoot(rootPath, excludeAbs, false); err != nil {
+		if err := instancefs.EnsurePathComponentsWithinRoot(rootPath, excludeAbs, false); err != nil {
 			return "", err
 		}
 		return filepath.Clean(excludeAbs), nil
@@ -108,40 +89,23 @@ func resolveFileBatchExcludeAbsolutePath(sp *process.InstanceProcess, rootPath s
 	if !filepath.IsAbs(excludeAbs) {
 		return "", errors.New(msg.PathOutsideInstanceRoot)
 	}
-	if !isCleanPathWithinRoot(rootPath, excludeAbs) {
+	if !instancefs.IsPathWithinRoot(rootPath, excludeAbs) {
 		return "", errors.New(msg.PathOutsideInstanceRoot)
 	}
-	if err := ensurePathComponentsWithinRoot(rootPath, excludeAbs, true); err != nil {
+	if err := instancefs.EnsurePathComponentsWithinRoot(rootPath, excludeAbs, true); err != nil {
 		return "", err
 	}
 	return excludeAbs, nil
 }
 
-func isCleanPathWithinRoot(rootPath string, targetPath string) bool {
-	root := filepath.Clean(rootPath)
-	target := filepath.Clean(targetPath)
-	if runtime.GOOS == "windows" {
-		root = strings.ToLower(root)
-		target = strings.ToLower(target)
-	}
-	rel, err := filepath.Rel(root, target)
-	if err != nil {
-		return false
-	}
-	if rel == "." {
-		return true
-	}
-	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
-}
-
-func resolveFileBatchExcludeMatcher(sp *process.InstanceProcess, rootPath string, exclude []fileBatchRule) (fileBatchExcludeMatcher, error) {
-	resolved := make([]fileBatchRule, 0, len(exclude))
+func resolveFileBatchExcludeMatcher(sp *process.InstanceProcess, rootPath string, exclude []instancefs.FileRule) (fileBatchExcludeMatcher, error) {
+	resolved := make([]instancefs.FileRule, 0, len(exclude))
 	for _, rule := range exclude {
 		excludeAbs, err := resolveFileBatchExcludeAbsolutePath(sp, rootPath, rule.Path)
 		if err != nil {
 			return fileBatchExcludeMatcher{}, err
 		}
-		resolved = append(resolved, fileBatchRule{Path: excludeAbs, IsDir: rule.IsDir})
+		resolved = append(resolved, instancefs.FileRule{Path: excludeAbs, IsDir: rule.IsDir})
 	}
 	return newFileBatchExcludeMatcherFromAbsoluteRules(resolved), nil
 }
@@ -150,7 +114,7 @@ func (m fileBatchExcludeMatcher) excludes(path string, isDir bool) bool {
 	if path == "" {
 		return false
 	}
-	clean := cleanFileBatchMatcherPath(path)
+	clean := instancefs.NormalizePathForCompare(path)
 	if isDir {
 		clean = cleanAndEnsureDirSlash(clean)
 	}
@@ -159,7 +123,7 @@ func (m fileBatchExcludeMatcher) excludes(path string, isDir bool) bool {
 			return true
 		}
 	}
-	_, ok := m.files[cleanFileBatchMatcherPath(clean)]
+	_, ok := m.files[clean]
 	if ok {
 		return true
 	}
@@ -178,32 +142,7 @@ func copyDuplicatePath(path string, index int) string {
 	return filepath.Join(dir, name+"_"+strconv.Itoa(index)+ext)
 }
 
-func resolveCopyFileDestination(path string, createDuplicate bool) (string, error) {
-	if !createDuplicate {
-		return path, nil
-	}
-	if _, err := os.Stat(path); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return path, nil
-		}
-		return "", err
-	}
-	for i := 1; i <= 10000; i++ {
-		candidate := copyDuplicatePath(path, i)
-		if _, err := os.Stat(candidate); err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				return candidate, nil
-			}
-			return "", err
-		}
-	}
-	return "", errors.New(msg.TargetAlreadyExists)
-}
-
-func resolveCopyDirectoryDestination(path string, createDuplicate bool) (string, error) {
-	if !createDuplicate {
-		return path, nil
-	}
+func resolveCopyDestination(path string) (string, error) {
 	if _, err := os.Stat(path); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return path, nil
@@ -231,17 +170,13 @@ func resolveFileBatchActionDestination(rootPath string, destAbs string, srcAbs s
 	dstAbs = filepath.Join(destAbs, filepath.Base(srcAbs))
 	if action == "copy" && copyDuplicate {
 		var err error
-		if isDir {
-			dstAbs, err = resolveCopyDirectoryDestination(dstAbs, true)
-		} else {
-			dstAbs, err = resolveCopyFileDestination(dstAbs, true)
-		}
+		dstAbs, err = resolveCopyDestination(dstAbs)
 		if err != nil {
 			return "", err
 		}
 	}
 
-	if err := ensurePathComponentsWithinRoot(rootPath, dstAbs, false); err != nil {
+	if err := instancefs.EnsurePathComponentsWithinRoot(rootPath, dstAbs, false); err != nil {
 		return "", err
 	}
 
@@ -252,7 +187,7 @@ func resolveFileBatchActionDestination(rootPath string, destAbs string, srcAbs s
 
 	// Apply directory subdir protection after duplicate destination is resolved.
 	// In-place duplicate directory copy must target a sibling copy (name_1), not a child of source.
-	if isDir && isSameOrSubDir(srcAbs, dstAbs) {
+	if isDir && instancefs.IsPathWithinRoot(srcAbs, dstAbs) {
 		return "", errors.New(msg.TargetDirectoryInsideSource)
 	}
 
@@ -276,7 +211,7 @@ func removeEmptyDirectoryTreeWithinRoot(ctx context.Context, rootPath string, ta
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := ensurePathComponentsWithinRoot(rootPath, path, true); err != nil {
+		if err := instancefs.EnsurePathComponentsWithinRoot(rootPath, path, true); err != nil {
 			return err
 		}
 		if entry.Type()&os.ModeSymlink != 0 {
@@ -306,7 +241,7 @@ func removeEmptyDirectoryTreeWithinRoot(ctx context.Context, rootPath string, ta
 		if len(entries) > 0 {
 			continue
 		}
-		if err := removeEmptyDirectoryWithinRoot(rootPath, dirs[i]); err != nil {
+		if err := instancefs.RemoveEmptyDirectoryWithinRoot(rootPath, dirs[i]); err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				continue
 			}
@@ -327,7 +262,7 @@ func removeMovedDirectorySourceWithinRoot(ctx context.Context, rootPath string, 
 }
 
 func removeDirectoryWithinRootRespectingExcludes(ctx context.Context, rootPath string, targetPath string, excludes fileBatchExcludeMatcher) error {
-	if err := ensurePathComponentsWithinRoot(rootPath, targetPath, false); err != nil {
+	if err := instancefs.EnsurePathComponentsWithinRoot(rootPath, targetPath, false); err != nil {
 		return err
 	}
 
@@ -350,7 +285,7 @@ func removeDirectoryWithinRootRespectingExcludes(ctx context.Context, rootPath s
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := ensurePathComponentsWithinRoot(rootPath, path, false); err != nil {
+		if err := instancefs.EnsurePathComponentsWithinRoot(rootPath, path, false); err != nil {
 			partial.Failures = append(partial.Failures, instancefs.DeleteFailure{Path: instancefs.RelativeDeleteFailurePath(rootPath, path), IsDir: entry.IsDir(), Reason: err})
 			if entry.IsDir() {
 				return filepath.SkipDir
@@ -396,7 +331,7 @@ func removeDirectoryWithinRootRespectingExcludes(ctx context.Context, rootPath s
 			if len(dirEntries) > 0 {
 				continue
 			}
-			if err := removeEmptyDirectoryWithinRoot(rootPath, entry.path); err != nil {
+			if err := instancefs.RemoveEmptyDirectoryWithinRoot(rootPath, entry.path); err != nil {
 				if errors.Is(err, os.ErrNotExist) {
 					continue
 				}
@@ -404,7 +339,7 @@ func removeDirectoryWithinRootRespectingExcludes(ctx context.Context, rootPath s
 			}
 			continue
 		}
-		if err := removeFileWithinRoot(rootPath, entry.path); err != nil {
+		if err := instancefs.RemoveFileWithinRoot(rootPath, entry.path); err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				continue
 			}
@@ -434,20 +369,10 @@ func failPartialDelete(fail func(string, string, bool), fallbackPath string, fal
 
 func HandleApiFileBatch(w http.ResponseWriter, r *http.Request) {
 	var req fileBatchActionRequest
-	if !web.DecodeJSONBody(w, r, &req) {
+	if !web.DecodeJSONBody(w, r, &req, 0) {
 		return
 	}
-	authedUser, ok := authz.DefaultRuntime.CurrentAuthUser(r)
-	if !ok {
-		web.WriteUnauthorized(w)
-		return
-	}
-	release, ok := web.AcquireSSESlot(r)
-	if !ok {
-		web.WriteAPIError(w, http.StatusTooManyRequests, msg.TooManyStreams, nil)
-		return
-	}
-	defer release()
+	authedUser := web.MustUser(r)
 	sp, ok := web.RequireInstanceProcessByName(w, authedUser, req.Instance)
 	if !ok {
 		return
@@ -465,9 +390,8 @@ func HandleApiFileBatch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Resolve destination directory (copy/move use current file list directory).
-	destRoot, destRel, err := resolveInstanceFilePath(sp, req.DestDir)
-	if err != nil {
-		web.WriteAPIError(w, http.StatusBadRequest, msg.FilePathInvalid, err)
+	destRoot, destRel, err := instancefs.ResolveInstanceFilePath(sp, req.DestDir)
+	if writeError(w, http.StatusBadRequest, msg.FilePathInvalid, err) {
 		return
 	}
 	destAbs := destRoot
@@ -481,35 +405,33 @@ func HandleApiFileBatch(w http.ResponseWriter, r *http.Request) {
 	}
 	if action != "delete" {
 		info, err := os.Stat(destAbs)
-		if err != nil {
-			web.WriteAPIError(w, http.StatusBadRequest, msg.FilePathInvalid, err)
+		if writeError(w, http.StatusBadRequest, msg.FilePathInvalid, err) {
 			return
 		}
 		if !info.IsDir() {
 			web.WriteAPIError(w, http.StatusBadRequest, msg.FilePathInvalid, errors.New(msg.DestinationNotDirectory))
 			return
 		}
-		if err := ensureResolvedPathWithinInstanceRoot(sp, destAbs); err != nil {
+		if err := instancefs.EnsureResolvedPathWithinInstanceRoot(sp, destAbs); err != nil {
 			web.WriteAPIError(w, http.StatusBadRequest, msg.FilePathInvalid, err)
 			return
 		}
-		if err := ensurePathComponentsWithinRoot(rootPath, destAbs, true); err != nil {
+		if err := instancefs.EnsurePathComponentsWithinRoot(rootPath, destAbs, true); err != nil {
 			web.WriteAPIError(w, http.StatusBadRequest, msg.FilePathInvalid, err)
 			return
 		}
 	}
 	excludes, err := resolveFileBatchExcludeMatcher(sp, rootPath, req.Exclude)
-	if err != nil {
-		web.WriteAPIError(w, http.StatusBadRequest, msg.FilePathInvalid, err)
+	if writeError(w, http.StatusBadRequest, msg.FilePathInvalid, err) {
 		return
 	}
 
 	// SSE-like response.
-	sse, ok := web.BeginSSE(w)
+	sse, release, ok := web.BeginSSELimited(w, r)
 	if !ok {
 		return
 	}
-	web.LogWebAccess(w, r, http.StatusOK)
+	defer release()
 
 	var sseFailed atomic.Bool
 	var sseErr atomic.Value // stores error
@@ -554,25 +476,7 @@ func HandleApiFileBatch(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	keepAliveStop := make(chan struct{})
-	defer close(keepAliveStop)
-	go func() {
-		t := time.NewTicker(sseKeepaliveInterval)
-		defer t.Stop()
-		for {
-			select {
-			case <-t.C:
-				if err := sse.SendComment(); err != nil {
-					reportSseErr(err)
-					return
-				}
-			case <-r.Context().Done():
-				return
-			case <-keepAliveStop:
-				return
-			}
-		}
-	}()
+	defer startSSEKeepalive(sse, r.Context(), reportSseErr)()
 
 	okCount := 0
 	failCount := 0
@@ -628,7 +532,7 @@ func HandleApiFileBatch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		srcRoot, srcRel, err := resolveInstanceFilePath(sp, rule.Path)
+		srcRoot, srcRel, err := instancefs.ResolveInstanceFilePath(sp, rule.Path)
 		if err != nil {
 			fail(rule.Path, msg.FilePathInvalid, rule.IsDir)
 			continue
@@ -638,7 +542,7 @@ func HandleApiFileBatch(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		srcAbs := filepath.Join(srcRoot, filepath.FromSlash(srcRel))
-		if err := ensureResolvedPathWithinInstanceRoot(sp, srcAbs); err != nil {
+		if err := instancefs.EnsureResolvedPathWithinInstanceRoot(sp, srcAbs); err != nil {
 			fail(rule.Path, msg.FilePathInvalid, rule.IsDir)
 			continue
 		}
@@ -683,7 +587,7 @@ func HandleApiFileBatch(w http.ResponseWriter, r *http.Request) {
 				success()
 				continue
 			}
-			if err := removeFileWithinRoot(rootPath, srcAbs); err != nil {
+			if err := instancefs.RemoveFileWithinRoot(rootPath, srcAbs); err != nil {
 				fail(rule.Path, deleteFailureReason(err), false)
 				continue
 			}
@@ -694,7 +598,7 @@ func HandleApiFileBatch(w http.ResponseWriter, r *http.Request) {
 		if isDir {
 			// Always ensure destination directory exists, even if it ends up empty
 			// (e.g. everything inside is excluded).
-			if err := ensureDirectoryWithinRoot(rootPath, dstAbs); err != nil {
+			if err := instancefs.EnsureDirectoryWithinRoot(rootPath, dstAbs); err != nil {
 				fail(rule.Path, batchFailureReason(err), true)
 				continue
 			}
@@ -753,7 +657,7 @@ func HandleApiFileBatch(w http.ResponseWriter, r *http.Request) {
 					return nil
 				}
 				dstPath := filepath.Join(dstAbs, rel)
-				if err := ensurePathComponentsWithinRoot(rootPath, dstPath, false); err != nil {
+				if err := instancefs.EnsurePathComponentsWithinRoot(rootPath, dstPath, false); err != nil {
 					fail(filepath.ToSlash(srcPath), batchFailureReason(err), srcIsDir)
 					if sseFailed.Load() {
 						return getSseErr()
@@ -764,7 +668,7 @@ func HandleApiFileBatch(w http.ResponseWriter, r *http.Request) {
 					return nil
 				}
 				if srcIsDir {
-					if err := ensureDirectoryWithinRoot(rootPath, dstPath); err != nil {
+					if err := instancefs.EnsureDirectoryWithinRoot(rootPath, dstPath); err != nil {
 						fail(filepath.ToSlash(srcPath), batchFailureReason(err), true)
 						if sseFailed.Load() {
 							return getSseErr()
@@ -782,7 +686,7 @@ func HandleApiFileBatch(w http.ResponseWriter, r *http.Request) {
 					return nil
 				}
 				if action == "copy" && req.CopyDuplicate {
-					dstPath, err = resolveCopyFileDestination(dstPath, true)
+					dstPath, err = resolveCopyDestination(dstPath)
 					if err != nil {
 						fail(filepath.ToSlash(srcPath), batchFailureReason(err), false)
 						if sseFailed.Load() {
@@ -790,7 +694,7 @@ func HandleApiFileBatch(w http.ResponseWriter, r *http.Request) {
 						}
 						return nil
 					}
-					if err := ensurePathComponentsWithinRoot(rootPath, dstPath, false); err != nil {
+					if err := instancefs.EnsurePathComponentsWithinRoot(rootPath, dstPath, false); err != nil {
 						fail(filepath.ToSlash(srcPath), batchFailureReason(err), false)
 						if sseFailed.Load() {
 							return getSseErr()
@@ -799,7 +703,7 @@ func HandleApiFileBatch(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 				if action == "copy" {
-					err = copyFileAtomicWithinRoot(rootPath, srcPath, dstPath, st.Mode(), req.Overwrite && !req.CopyDuplicate)
+					err = instancefs.CopyFileAtomicWithinRoot(rootPath, srcPath, dstPath, st.Mode(), req.Overwrite && !req.CopyDuplicate)
 				} else {
 					err = moveFileWithinRoot(r.Context(), rootPath, srcPath, dstPath, st.Mode(), req.Overwrite)
 				}
@@ -854,7 +758,7 @@ func HandleApiFileBatch(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if action == "copy" {
-			if err := copyFileAtomicWithinRoot(rootPath, srcAbs, dstAbs, info.Mode(), req.Overwrite && !req.CopyDuplicate); err != nil {
+			if err := instancefs.CopyFileAtomicWithinRoot(rootPath, srcAbs, dstAbs, info.Mode(), req.Overwrite && !req.CopyDuplicate); err != nil {
 				if errors.Is(err, os.ErrExist) {
 					fail(rule.Path, msg.TargetAlreadyExists, false)
 					continue
@@ -876,7 +780,7 @@ func HandleApiFileBatch(w http.ResponseWriter, r *http.Request) {
 					continue
 				}
 			}
-			if err := ensurePathComponentsWithinRoot(rootPath, dstAbs, false); err != nil {
+			if err := instancefs.EnsurePathComponentsWithinRoot(rootPath, dstAbs, false); err != nil {
 				fail(rule.Path, batchFailureReason(err), false)
 				continue
 			}

@@ -1,4 +1,4 @@
-import { authedFetch, parseJsonData, withApiResult } from './core.js';
+import { authedFetch, parseJsonData, postJsonData, withApiResult } from './core.js';
 
 export const fetchAdminUser = async (username) => {
 	return await withApiResult(async () => {
@@ -13,27 +13,13 @@ export const fetchAdminUser = async (username) => {
 
 export const updateAdminUser = async (payload) => {
 	return await withApiResult(async () => {
-		const res = await authedFetch('/api/admin/update', {
-			method: 'POST',
-			headers: {
-				'Content-Type': 'application/json',
-			},
-			body: JSON.stringify(payload || {}),
-		});
-		return await parseJsonData(res);
+		return await postJsonData('/api/admin/update', payload);
 	}, { logMessage: '[API] 更新用户失败:' });
 };
 
 export const createAdminUser = async (payload) => {
 	return await withApiResult(async () => {
-		const res = await authedFetch('/api/admin/create', {
-			method: 'POST',
-			headers: {
-				'Content-Type': 'application/json',
-			},
-			body: JSON.stringify(payload || {}),
-		});
-		return await parseJsonData(res);
+		return await postJsonData('/api/admin/create', payload);
 	}, { logMessage: '[API] 创建用户失败:' });
 };
 
@@ -43,14 +29,7 @@ export const deleteAdminUser = async (username) => {
 		if (!user) {
 			throw new Error('缺少用户');
 		}
-		const res = await authedFetch('/api/admin/delete', {
-			method: 'POST',
-			headers: {
-				'Content-Type': 'application/json',
-			},
-			body: JSON.stringify({ user }),
-		});
-		return await parseJsonData(res);
+		return await postJsonData('/api/admin/delete', { user });
 	}, { logMessage: '[API] 删除用户失败:' });
 };
 
@@ -101,13 +80,6 @@ export const resolveBootAuthState = async () => {
 
 export const updateMe = async ({ name = '', pass = '' } = {}) => {
 	return await withApiResult(async () => {
-		const res = await authedFetch('/api/user/update', {
-			method: 'POST',
-			headers: {
-				'Content-Type': 'application/json',
-			},
-			body: JSON.stringify({ name, pass }),
-		});
-		return await parseJsonData(res);
+		return await postJsonData('/api/user/update', { name, pass });
 	}, { logMessage: '[API] 更新当前用户失败:' });
 };

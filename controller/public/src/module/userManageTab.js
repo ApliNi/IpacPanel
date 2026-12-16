@@ -1,9 +1,10 @@
 import { state } from '../ui.js';
 import { clearTimer, withActionsDisabled } from '../utils/utils.js';
+import { InputValidation } from '../utils/inputValidation.js';
 import { formatUserPerm, userPermOptions } from '../utils/enum.js';
 import { logout, resetToken } from '../api/auth.js';
 import { clearAllStoredData, clearAllStoredDataAndEnterUnauthorizedState, dispatchUnauthorized } from '../api/core.js';
-import { instanceStatusStore } from '../store/instanceStatusStore.js';
+import instanceStatusStore from '../store/instanceStatusStore.js';
 import { createAdminUser, deleteAdminUser, fetchAdminUser, fetchMe, fetchUsers, updateAdminUser, updateMe } from '../api/user.js';
 import { showAlert, showConfirm } from './dialog.js';
 
@@ -12,7 +13,6 @@ const USER_PASSWORD_MAX_LENGTH = 4096;
 const USER_SCOPE_MAX_ITEMS = 4096;
 export const USER_SCOPE_TEXT_MAX_LENGTH = USER_SCOPE_MAX_ITEMS * (USER_NAME_MAX_LENGTH + 1);
 
-const truncateText = (value, maxLength) => Array.from(String(value || '')).slice(0, maxLength).join('');
 const CREATE_USER_VALUE = '__create__';
 const SEP_VALUE = '__sep__';
 
@@ -222,7 +222,7 @@ const normalizeScopeLines = (text, maxLength) => {
 	const seen = new Set();
 	const result = [];
 	for (const item of splitLines(text)) {
-		const normalized = truncateText(item, maxLength).trim();
+		const normalized = InputValidation.truncateText(item, maxLength).trim();
 		if (!normalized || seen.has(normalized)) continue;
 		seen.add(normalized);
 		result.push(normalized);
@@ -239,7 +239,7 @@ const normalizeScopeTextarea = (textarea, maxLength) => {
 
 const addLineToTextarea = async (textarea, value, maxLength) => {
 	if (!textarea) return;
-	const v = truncateText(value, maxLength).trim();
+	const v = InputValidation.truncateText(value, maxLength).trim();
 	if (!v) return;
 	const items = splitLines(textarea.value);
 	if (items.length >= USER_SCOPE_MAX_ITEMS) {
@@ -399,9 +399,9 @@ const saveEditUser = async () => {
 		return;
 	}
 	const selected = dom.editSelect ? String(dom.editSelect.value || '').trim() : '';
-	const newUser = dom.editName ? truncateText(dom.editName.value || '', USER_NAME_MAX_LENGTH).trim() : '';
+	const newUser = dom.editName ? InputValidation.truncateText(dom.editName.value || '', USER_NAME_MAX_LENGTH).trim() : '';
 	const permRaw = dom.editPerm ? String(dom.editPerm.value || '').trim() : '';
-	const pass = dom.editPass ? truncateText(dom.editPass.value || '', USER_PASSWORD_MAX_LENGTH) : '';
+	const pass = dom.editPass ? InputValidation.truncateText(dom.editPass.value || '', USER_PASSWORD_MAX_LENGTH) : '';
 	const hasPass = !!pass.trim();
 	if (!selected) {
 		await showAlert('请选择用户', { title: 'INPUT' });
@@ -622,9 +622,9 @@ const performLogoutAndRedirect = async () => {
 
 const saveMe = async () => {
 	if (modalState.meLoading) return;
-	const name = dom.meName ? truncateText(dom.meName.value || '', USER_NAME_MAX_LENGTH).trim() : '';
-	const pass = dom.mePass ? truncateText(dom.mePass.value || '', USER_PASSWORD_MAX_LENGTH) : '';
-	const pass2 = dom.mePass2 ? truncateText(dom.mePass2.value || '', USER_PASSWORD_MAX_LENGTH) : '';
+	const name = dom.meName ? InputValidation.truncateText(dom.meName.value || '', USER_NAME_MAX_LENGTH).trim() : '';
+	const pass = dom.mePass ? InputValidation.truncateText(dom.mePass.value || '', USER_PASSWORD_MAX_LENGTH) : '';
+	const pass2 = dom.mePass2 ? InputValidation.truncateText(dom.mePass2.value || '', USER_PASSWORD_MAX_LENGTH) : '';
 	const hasPass = !!pass.trim();
 
 	if (!name) {

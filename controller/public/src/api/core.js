@@ -52,14 +52,14 @@ export const getCSRFToken = () => getCookieValue(CSRF_COOKIE_KEY);
 
 export const getErrorMessage = (error) => error?.message || String(error);
 
-export const createApiSuccess = (data = null, extra = {}) => ({
+const createApiSuccess = (data = null, extra = {}) => ({
 	ok: true,
 	data,
 	error: '',
 	...extra,
 });
 
-export const createApiFailure = (error, extra = {}) => ({
+const createApiFailure = (error, extra = {}) => ({
 	ok: false,
 	data: null,
 	error: getErrorMessage(error),
@@ -272,7 +272,7 @@ export const readSSEStream = async (res, handlers = {}) => {
 	}
 };
 
-export const getXhrJsonResponseData = (xhr) => {
+const getXhrJsonResponseData = (xhr) => {
 	const response = xhr && xhr.response && typeof xhr.response === 'object' ? xhr.response : null;
 	if (!response) {
 		return null;
@@ -304,7 +304,7 @@ const readXhrTextResponseSafely = (xhr) => {
 	}
 };
 
-export const buildXhrUploadErrorMessage = async (xhr, fallbackText = '上传请求失败') => {
+const buildXhrUploadErrorMessage = async (xhr, fallbackText = '上传请求失败') => {
 	const status = xhr && xhr.status ? xhr.status : 0;
 	const fallback = status ? `HTTP ${status}` : fallbackText;
 	try {
@@ -338,6 +338,83 @@ export const buildXhrUploadErrorMessage = async (xhr, fallbackText = '上传请�
 	}
 };
 
+export const xhrUploadChunk = (url, chunk, headers, onProgress, options = {}) => new Promise((resolve, reject) => {
+	const xhr = new XMLHttpRequest();
+	const signal = options && options.signal ? options.signal : null;
+	let cleaned = false;
+	const cleanup = () => {
+		if (cleaned) {
+			return;
+		}
+		cleaned = true;
+		if (signal) {
+			signal.removeEventListener('abort', onAbort);
+		}
+	};
+	const onAbort = () => {
+		try {
+			xhr.abort();
+		} catch {
+			// ignore
+		}
+	};
+	if (signal) {
+		if (signal.aborted) {
+			const err = new Error('中止');
+			err.name = 'AbortError';
+			reject(err);
+			return;
+		}
+		signal.addEventListener('abort', onAbort, { once: true });
+	}
+
+	xhr.open('POST', url);
+	const csrfToken = getCSRFToken();
+	if (csrfToken) {
+		xhr.setRequestHeader(CSRF_HEADER_KEY, csrfToken);
+	}
+	Object.entries(headers || {}).forEach(([key, value]) => {
+		xhr.setRequestHeader(key, String(value));
+	});
+	xhr.responseType = 'json';
+
+	xhr.upload.onprogress = (event) => {
+		if (event.lengthComputable && typeof onProgress === 'function') {
+			onProgress(event.loaded, event.total);
+		}
+	};
+
+	xhr.onload = async () => {
+		cleanup();
+		if (xhr.status === 401) {
+			dispatchUnauthorized();
+			const err = new Error('未授权');
+			err.name = 'UnauthorizedError';
+			reject(err);
+			return;
+		}
+		if (xhr.status >= 200 && xhr.status < 300) {
+			const responseData = getXhrJsonResponseData(xhr);
+			resolve(responseData || xhr.response || { ok: true });
+			return;
+		}
+		reject(new Error(await buildXhrUploadErrorMessage(xhr)));
+	};
+
+	xhr.onerror = () => {
+		cleanup();
+		reject(new Error('Network Error'));
+	};
+
+	xhr.onabort = () => {
+		cleanup();
+		const err = new Error('aborted');
+		err.name = 'AbortError';
+		reject(err);
+	};
+	xhr.send(chunk);
+});
+
 export const parseSSEJsonData = (event, errorPrefix = 'SSE 数据解析失败') => {
 	try {
 		return JSON.parse(event.data || 'null');
@@ -346,24 +423,23 @@ export const parseSSEJsonData = (event, errorPrefix = 'SSE 数据解析失败') 
 	}
 };
 
-export const withApiFallback = async (run, fallback, logMessage = '') => {
-	try {
-		return await run();
-	} catch (e) {
-		if (logMessage) {
-			console.error(logMessage, e);
-		}
-		return typeof fallback === 'function' ? await fallback(e) : fallback;
-	}
-};
-
-export const withApiResult = async (run, { logMessage = '' } = {}) => {
+export const withApiResult = async (run, fallback = null, options = {}) => {
+	const isConfig = fallback && typeof fallback === 'object' && !Array.isArray(fallback) && 'logMessage' in fallback;
+	const config = isConfig ? fallback : options;
+	const resultFallback = isConfig ? null : fallback;
+	const logMessage = String(config?.logMessage || '');
 	try {
 		const data = await run();
-		return createApiSuccess(data);
+		return resultFallback === null ? createApiSuccess(data) : data;
 	} catch (error) {
 		if (logMessage) {
 			console.error(logMessage, error);
+		}
+		if (typeof resultFallback === 'function') {
+			return await resultFallback(error);
+		}
+		if (resultFallback !== null) {
+			return resultFallback;
 		}
 		return createApiFailure(error);
 	}

@@ -66,27 +66,27 @@ type Sample struct {
 }
 
 type PublicSample struct {
-	Time               time.Time `json:"time"`
-	CPUPercent         float64   `json:"cpu_percent"`
-	MemoryUsedBytes    uint64    `json:"memory_used_bytes"`
-	MemoryTotalBytes   uint64    `json:"memory_total_bytes"`
-	SwapUsedBytes      uint64    `json:"swap_used_bytes"`
-	SwapTotalBytes     uint64    `json:"swap_total_bytes"`
-	NetworkRxBPS       uint64    `json:"network_rx_bps"`
-	NetworkTxBPS       uint64    `json:"network_tx_bps"`
-	TCPConnectionCount uint64    `json:"tcp_connection_count"`
-	UDPConnectionCount uint64    `json:"udp_connection_count"`
-	DiskReadBPS        uint64    `json:"disk_read_bps"`
-	DiskWriteBPS       uint64    `json:"disk_write_bps"`
+	Time               time.Time
+	CPUPercent         float64
+	MemoryUsedBytes    uint64
+	MemoryTotalBytes   uint64
+	SwapUsedBytes      uint64
+	SwapTotalBytes     uint64
+	NetworkRxBPS       uint64
+	NetworkTxBPS       uint64
+	TCPConnectionCount uint64
+	UDPConnectionCount uint64
+	DiskReadBPS        uint64
+	DiskWriteBPS       uint64
 }
 
 type Snapshot struct {
-	Enabled      bool           `json:"enabled"`
-	MemoryMaxMin int            `json:"memory_max_min"`
-	Interfaces   []string       `json:"interfaces"`
-	Disks        []string       `json:"disks"`
-	Samples      []PublicSample `json:"samples"`
-	Latest       *PublicSample  `json:"latest"`
+	Enabled      bool
+	MemoryMaxMin int
+	Interfaces   []string
+	Disks        []string
+	Samples      []PublicSample
+	Latest       *PublicSample
 }
 
 type Metadata struct {
@@ -96,9 +96,18 @@ type Metadata struct {
 	Disks        []string
 }
 
-type networkCounter struct {
-	rxBytes uint64
-	txBytes uint64
+type deviceCounter struct {
+	rx uint64
+	tx uint64
+}
+
+type deviceChannel struct {
+	filter   deviceFilter
+	read     func(map[string]deviceCounter)
+	raw      map[string]deviceCounter
+	filtered map[string]deviceCounter
+	last     map[string]deviceCounter
+	lastTime time.Time
 }
 
 type deviceFilter struct {
@@ -154,12 +163,6 @@ func (f deviceFilter) filterSortedStrings(values []string) []string {
 	return result
 }
 
-type diskCounter struct {
-	readBytes  uint64
-	writeBytes uint64
-}
-
-
 type Collector struct {
 	mu                    sync.Mutex
 	sqliteMu              sync.Mutex
@@ -173,23 +176,13 @@ type Collector struct {
 	sqliteCompactAfterDay int
 	sqlitePath            string
 	sqliteGeneration      uint64
-	diskFilter            deviceFilter
-	networkFilter         deviceFilter
+	networkChannel        deviceChannel
+	diskChannel           deviceChannel
 	nextSeq               int64
 	samples               []Sample
 	sqlitePending         []Sample
-	interfaces            map[string]struct{}
-	disks                 map[string]struct{}
 	stopCh                chan struct{}
 	doneCh                chan struct{}
-	rawNetwork            map[string]networkCounter
-	filteredNetwork       map[string]networkCounter
-	lastNetwork           map[string]networkCounter
-	lastNetworkTime       time.Time
-	rawDisk               map[string]diskCounter
-	filteredDisk          map[string]diskCounter
-	lastDisk              map[string]diskCounter
-	lastDiskTime          time.Time
 	db                    *sql.DB
 	dbPath                string
 	hwCacheMu             sync.Mutex
@@ -204,13 +197,11 @@ func NewCollector(config Config) *Collector {
 	c := &Collector{
 		retentionMinutes:      normalizeRetentionMinutes(config.MemoryMaxMin),
 		storageMode:           normalizeStorageMode(config.StorageMode),
-		sqliteMaxDay:          normalizeSQLiteMaxDay(config.SQLiteMaxDay),
-		sqliteCompactAfterDay: normalizeSQLiteCompactAfterDay(config.SQLiteCompactAfterDay),
+		sqliteMaxDay:          normalizeSQLiteDay(config.SQLiteMaxDay, defaultSQLiteMaxDay),
+		sqliteCompactAfterDay: normalizeSQLiteDay(config.SQLiteCompactAfterDay, defaultSQLiteCompactAfterDay),
 		sqlitePath:            normalizeSQLitePath(config.SQLitePath),
-		diskFilter:            compileDeviceFilter(config.DiskDeviceFilter),
-		networkFilter:         compileDeviceFilter(config.NetworkDeviceFilter),
-		interfaces:            make(map[string]struct{}),
-		disks:                 make(map[string]struct{}),
+		networkChannel:        newDeviceChannel(config.NetworkDeviceFilter, readNetworkCountersInto),
+		diskChannel:           newDeviceChannel(config.DiskDeviceFilter, readDiskCountersInto),
 	}
 	c.ApplyConfig(config)
 	return c
@@ -219,8 +210,8 @@ func NewCollector(config Config) *Collector {
 func (c *Collector) ApplyConfig(config Config) {
 	retentionMinutes := normalizeRetentionMinutes(config.MemoryMaxMin)
 	storageMode := normalizeStorageMode(config.StorageMode)
-	sqliteMaxDay := normalizeSQLiteMaxDay(config.SQLiteMaxDay)
-	sqliteCompactAfterDay := normalizeSQLiteCompactAfterDay(config.SQLiteCompactAfterDay)
+	sqliteMaxDay := normalizeSQLiteDay(config.SQLiteMaxDay, defaultSQLiteMaxDay)
+	sqliteCompactAfterDay := normalizeSQLiteDay(config.SQLiteCompactAfterDay, defaultSQLiteCompactAfterDay)
 	sqlitePath := normalizeSQLitePath(config.SQLitePath)
 
 	c.mu.Lock()
@@ -231,8 +222,8 @@ func (c *Collector) ApplyConfig(config Config) {
 	c.sqliteMaxDay = sqliteMaxDay
 	c.sqliteCompactAfterDay = sqliteCompactAfterDay
 	c.sqlitePath = sqlitePath
-	c.diskFilter = compileDeviceFilter(config.DiskDeviceFilter)
-	c.networkFilter = compileDeviceFilter(config.NetworkDeviceFilter)
+	c.diskChannel.filter = compileDeviceFilter(config.DiskDeviceFilter)
+	c.networkChannel.filter = compileDeviceFilter(config.NetworkDeviceFilter)
 	pathChanged := previousSQLitePath != sqlitePath || previousStorageMode != storageMode
 	c.sqliteGeneration++
 	sqliteGeneration := c.sqliteGeneration
@@ -240,16 +231,11 @@ func (c *Collector) ApplyConfig(config Config) {
 		c.enabled = false
 		c.samples = nil
 		pending := c.takeSQLitePendingLocked()
-		c.interfaces = make(map[string]struct{})
-		c.disks = make(map[string]struct{})
 		stopCh := c.stopCh
 		doneCh := c.doneCh
 		c.stopCh = nil
 		c.doneCh = nil
-		c.lastNetwork = nil
-		c.lastNetworkTime = time.Time{}
-		c.lastDisk = nil
-		c.lastDiskTime = time.Time{}
+		c.resetBandwidthStateLocked()
 		c.mu.Unlock()
 		c.stopRunLoop(stopCh, doneCh)
 		if previousStorageMode == storageModeSQLite {
@@ -280,10 +266,7 @@ func (c *Collector) ApplyConfig(config Config) {
 	c.enabled = true
 	c.stopCh = stopCh
 	c.doneCh = doneCh
-	c.lastNetwork = nil
-	c.lastNetworkTime = time.Time{}
-	c.lastDisk = nil
-	c.lastDiskTime = time.Time{}
+	c.resetBandwidthStateLocked()
 	c.mu.Unlock()
 	if storageMode == storageModeSQLite {
 		c.startSQLiteMaintenance(sqlitePath, sqliteMaxDay, sqliteCompactAfterDay, sqliteGeneration)
@@ -303,12 +286,7 @@ func (c *Collector) Stop() {
 	c.stopCh = nil
 	c.doneCh = nil
 	c.samples = nil
-	c.interfaces = make(map[string]struct{})
-	c.disks = make(map[string]struct{})
-	c.lastNetwork = nil
-	c.lastNetworkTime = time.Time{}
-	c.lastDisk = nil
-	c.lastDiskTime = time.Time{}
+	c.resetBandwidthStateLocked()
 	c.mu.Unlock()
 	c.stopRunLoop(stopCh, doneCh)
 	if storageMode == storageModeSQLite {
@@ -330,8 +308,6 @@ func (c *Collector) Snapshot(minutes int, nic string, disk string, maxPoints int
 	storageMode := c.storageMode
 	sqlitePath := c.sqlitePath
 	sqliteGeneration := c.sqliteGeneration
-	interfaces := sortedInterfacesLocked(c.interfaces)
-	disks := sortedDisksLocked(c.disks)
 	memory := make([]Sample, 0, len(c.samples))
 	for i := range c.samples {
 		if c.samples[i].Time.Before(cutoff) {
@@ -340,17 +316,7 @@ func (c *Collector) Snapshot(minutes int, nic string, disk string, maxPoints int
 		memory = append(memory, c.samples[i])
 	}
 	c.mu.Unlock()
-	if enabled && storageMode == storageModeSQLite {
-		storedInterfaces, storedDisks := c.querySQLiteHardware(sqlitePath, sqliteGeneration)
-		interfaces = mergeSortedStrings(interfaces, storedInterfaces)
-		disks = mergeSortedStrings(disks, storedDisks)
-	}
-	c.mu.Lock()
-	networkFilter := c.networkFilter
-	diskFilter := c.diskFilter
-	c.mu.Unlock()
-	interfaces = networkFilter.filterSortedStrings(interfaces)
-	disks = diskFilter.filterSortedStrings(disks)
+	interfaces, disks := c.currentDeviceLists()
 
 	var samples []Sample
 	if enabled && storageMode == storageModeSQLite {
@@ -393,12 +359,19 @@ func (c *Collector) Latest(nic string, disk string) (PublicSample, bool) {
 func (c *Collector) Metadata() Metadata {
 	c.mu.Lock()
 	enabled := c.enabled
-	storageMode := c.storageMode
 	retentionMinutes := c.retentionMinutes
+	c.mu.Unlock()
+	interfaces, disks := c.currentDeviceLists()
+	return Metadata{Enabled: enabled, MemoryMaxMin: retentionMinutes, Interfaces: interfaces, Disks: disks}
+}
+
+func (c *Collector) currentDeviceLists() ([]string, []string) {
+	c.mu.Lock()
+	enabled := c.enabled
+	storageMode := c.storageMode
 	sqlitePath := c.sqlitePath
 	sqliteGeneration := c.sqliteGeneration
-	interfaces := sortedInterfacesLocked(c.interfaces)
-	disks := sortedDisksLocked(c.disks)
+	interfaces, disks := c.deviceListsLocked()
 	c.mu.Unlock()
 	if enabled && storageMode == storageModeSQLite {
 		storedInterfaces, storedDisks := c.querySQLiteHardware(sqlitePath, sqliteGeneration)
@@ -406,12 +379,10 @@ func (c *Collector) Metadata() Metadata {
 		disks = mergeSortedStrings(disks, storedDisks)
 	}
 	c.mu.Lock()
-	networkFilter := c.networkFilter
-	diskFilter := c.diskFilter
+	networkFilter := c.networkChannel.filter
+	diskFilter := c.diskChannel.filter
 	c.mu.Unlock()
-	interfaces = networkFilter.filterSortedStrings(interfaces)
-	disks = diskFilter.filterSortedStrings(disks)
-	return Metadata{Enabled: enabled, MemoryMaxMin: retentionMinutes, Interfaces: interfaces, Disks: disks}
+	return networkFilter.filterSortedStrings(interfaces), diskFilter.filterSortedStrings(disks)
 }
 
 func (c *Collector) run(stopCh <-chan struct{}, doneCh chan<- struct{}) {
@@ -466,52 +437,12 @@ func (c *Collector) collect() {
 		c.mu.Unlock()
 		return
 	}
-	if c.rawNetwork == nil {
-		c.rawNetwork = make(map[string]networkCounter)
-	}
-	readNetworkCountersInto(c.rawNetwork)
-	if c.filteredNetwork == nil {
-		c.filteredNetwork = make(map[string]networkCounter)
-	} else {
-		clear(c.filteredNetwork)
-	}
-	if c.interfaces == nil {
-		c.interfaces = make(map[string]struct{})
-	} else {
-		clear(c.interfaces)
-	}
-	for name, counter := range c.rawNetwork {
-		if c.networkFilter.allows(name) {
-			c.filteredNetwork[name] = counter
-			c.interfaces[name] = struct{}{}
-		}
-	}
-	networkRxBPS, networkTxBPS, interfaceRates := c.calculateNetworkBandwidthLocked(now, c.filteredNetwork)
+	networkRxBPS, networkTxBPS, interfaceRates := c.networkChannel.advance(now)
 
 	tcpConnectionCount := c.tcpCount.Load()
 	udpConnectionCount := c.udpCount.Load()
 
-	if c.rawDisk == nil {
-		c.rawDisk = make(map[string]diskCounter)
-	}
-	readDiskCountersInto(c.rawDisk)
-	if c.filteredDisk == nil {
-		c.filteredDisk = make(map[string]diskCounter)
-	} else {
-		clear(c.filteredDisk)
-	}
-	if c.disks == nil {
-		c.disks = make(map[string]struct{})
-	} else {
-		clear(c.disks)
-	}
-	for name, counter := range c.rawDisk {
-		if c.diskFilter.allows(name) {
-			c.filteredDisk[name] = counter
-			c.disks[name] = struct{}{}
-		}
-	}
-	diskReadBPS, diskWriteBPS, diskRates := c.calculateDiskBandwidthLocked(now, c.filteredDisk)
+	diskReadBPS, diskWriteBPS, diskRates := c.diskChannel.advance(now)
 	c.nextSeq += 1
 	sample := Sample{
 		Seq: c.nextSeq, Time: now, CPUPercent: cpuPercent,
@@ -528,6 +459,65 @@ func (c *Collector) collect() {
 	}
 	c.trimLocked(now)
 	c.mu.Unlock()
+}
+
+func (c *Collector) resetBandwidthStateLocked() {
+	c.networkChannel.reset()
+	c.diskChannel.reset()
+}
+
+func newDeviceChannel(rules []string, read func(map[string]deviceCounter)) deviceChannel {
+	return deviceChannel{
+		filter:   compileDeviceFilter(rules),
+		read:     read,
+		filtered: make(map[string]deviceCounter),
+	}
+}
+
+func (ch *deviceChannel) reset() {
+	ch.raw = nil
+	ch.filtered = make(map[string]deviceCounter)
+	ch.last = nil
+	ch.lastTime = time.Time{}
+}
+
+func (ch *deviceChannel) advance(now time.Time) (uint64, uint64, []deviceRate) {
+	if ch.raw == nil {
+		ch.raw = make(map[string]deviceCounter)
+	}
+	ch.read(ch.raw)
+	if ch.filtered == nil {
+		ch.filtered = make(map[string]deviceCounter)
+	} else {
+		clear(ch.filtered)
+	}
+	for name, counter := range ch.raw {
+		if ch.filter.allows(name) {
+			ch.filtered[name] = counter
+		}
+	}
+	rates := make([]deviceRate, 0, len(ch.filtered))
+	var totalRx, totalTx uint64
+	seconds := now.Sub(ch.lastTime).Seconds()
+	for name, counter := range ch.filtered {
+		var rx, tx uint64
+		previous, ok := ch.last[name]
+		if ok && seconds > 0 {
+			rx = bytesPerSecond(counter.rx, previous.rx, seconds)
+			tx = bytesPerSecond(counter.tx, previous.tx, seconds)
+		}
+		rates = append(rates, deviceRate{name: name, read: rx, write: tx})
+		totalRx += rx
+		totalTx += tx
+	}
+	if ch.last == nil {
+		ch.last = make(map[string]deviceCounter, len(ch.filtered))
+	} else {
+		clear(ch.last)
+	}
+	maps.Copy(ch.last, ch.filtered)
+	ch.lastTime = now
+	return totalRx, totalTx, rates
 }
 
 func (c *Collector) stopRunLoop(stopCh chan struct{}, doneCh chan struct{}) {
@@ -566,8 +556,6 @@ func mergeSortedStrings(left []string, right []string) []string {
 	return result
 }
 
-type sampleKey struct{ unix, seq int64 }
-
 func mergeHistorySamples(history []Sample, memory []Sample) []Sample {
 	if len(history) == 0 {
 		return memory
@@ -576,21 +564,8 @@ func mergeHistorySamples(history []Sample, memory []Sample) []Sample {
 		return history
 	}
 	result := make([]Sample, 0, len(history)+len(memory))
-	seen := make(map[sampleKey]struct{}, len(memory)*2)
-	memoryStart := memory[0].Time
-	for i := range history {
-		if !history[i].Time.Before(memoryStart) {
-			seen[sampleKey{unix: history[i].Time.Unix(), seq: history[i].Seq}] = struct{}{}
-		}
-		result = append(result, history[i])
-	}
-	for i := range memory {
-		key := sampleKey{unix: memory[i].Time.Unix(), seq: memory[i].Seq}
-		if _, ok := seen[key]; ok {
-			continue
-		}
-		result = append(result, memory[i])
-	}
+	result = append(result, history...)
+	result = append(result, memory...)
 	sort.SliceStable(result, func(i, j int) bool {
 		if result[i].Time.Equal(result[j].Time) {
 			return result[i].Seq < result[j].Seq
@@ -598,56 +573,6 @@ func mergeHistorySamples(history []Sample, memory []Sample) []Sample {
 		return result[i].Time.Before(result[j].Time)
 	})
 	return result
-}
-
-func (c *Collector) calculateNetworkBandwidthLocked(now time.Time, counters map[string]networkCounter) (uint64, uint64, []deviceRate) {
-	interfaceRates := make([]deviceRate, 0, len(counters))
-	var totalRx, totalTx uint64
-	seconds := now.Sub(c.lastNetworkTime).Seconds()
-	for name, counter := range counters {
-		var rxBPS, txBPS uint64
-		previous, ok := c.lastNetwork[name]
-		if ok && seconds > 0 {
-			rxBPS = bytesPerSecond(counter.rxBytes, previous.rxBytes, seconds)
-			txBPS = bytesPerSecond(counter.txBytes, previous.txBytes, seconds)
-		}
-		interfaceRates = append(interfaceRates, deviceRate{name: name, read: rxBPS, write: txBPS})
-		totalRx += rxBPS
-		totalTx += txBPS
-	}
-	if c.lastNetwork == nil {
-		c.lastNetwork = make(map[string]networkCounter, len(counters))
-	} else {
-		clear(c.lastNetwork)
-	}
-	maps.Copy(c.lastNetwork, counters)
-	c.lastNetworkTime = now
-	return totalRx, totalTx, interfaceRates
-}
-
-func (c *Collector) calculateDiskBandwidthLocked(now time.Time, counters map[string]diskCounter) (uint64, uint64, []deviceRate) {
-	diskRates := make([]deviceRate, 0, len(counters))
-	var totalRead, totalWrite uint64
-	seconds := now.Sub(c.lastDiskTime).Seconds()
-	for name, counter := range counters {
-		var readBPS, writeBPS uint64
-		previous, ok := c.lastDisk[name]
-		if ok && seconds > 0 {
-			readBPS = bytesPerSecond(counter.readBytes, previous.readBytes, seconds)
-			writeBPS = bytesPerSecond(counter.writeBytes, previous.writeBytes, seconds)
-		}
-		diskRates = append(diskRates, deviceRate{name: name, read: readBPS, write: writeBPS})
-		totalRead += readBPS
-		totalWrite += writeBPS
-	}
-	if c.lastDisk == nil {
-		c.lastDisk = make(map[string]diskCounter, len(counters))
-	} else {
-		clear(c.lastDisk)
-	}
-	maps.Copy(c.lastDisk, counters)
-	c.lastDiskTime = now
-	return totalRead, totalWrite, diskRates
 }
 
 func (c *Collector) trimLocked(now time.Time) {
@@ -672,39 +597,51 @@ func (c *Collector) trimLocked(now time.Time) {
 func (s Sample) public(nic string, diskName string) PublicSample {
 	public := PublicSample{Time: s.Time, CPUPercent: s.CPUPercent, MemoryUsedBytes: s.MemoryUsedBytes, MemoryTotalBytes: s.MemoryTotalBytes, SwapUsedBytes: s.SwapUsedBytes, SwapTotalBytes: s.SwapTotalBytes, NetworkRxBPS: s.NetworkRxBPS, NetworkTxBPS: s.NetworkTxBPS, TCPConnectionCount: s.TCPConnectionCount, UDPConnectionCount: s.UDPConnectionCount, DiskReadBPS: s.DiskReadBPS, DiskWriteBPS: s.DiskWriteBPS}
 	if nic != "" {
-		var found bool
-		for i := range s.interfaces {
-			if s.interfaces[i].name == nic {
-				public.NetworkRxBPS = s.interfaces[i].read
-				public.NetworkTxBPS = s.interfaces[i].write
-				found = true
-				break
-			}
-		}
-		if !found {
-			public.NetworkRxBPS = 0
-			public.NetworkTxBPS = 0
-		}
+		rx, tx, _ := deviceRateFor(s.interfaces, nic)
+		public.NetworkRxBPS = rx
+		public.NetworkTxBPS = tx
 	}
 	if diskName != "" {
-		var found bool
-		for i := range s.disks {
-			if s.disks[i].name == diskName {
-				public.DiskReadBPS = s.disks[i].read
-				public.DiskWriteBPS = s.disks[i].write
-				found = true
-				break
-			}
-		}
-		if !found {
-			public.DiskReadBPS = 0
-			public.DiskWriteBPS = 0
-		}
+		read, write, _ := deviceRateFor(s.disks, diskName)
+		public.DiskReadBPS = read
+		public.DiskWriteBPS = write
 	}
 	return public
 }
 
-func readNetworkCountersInto(counters map[string]networkCounter) {
+func deviceRateFor(rates []deviceRate, name string) (uint64, uint64, bool) {
+	for i := range rates {
+		if rates[i].name == name {
+			return rates[i].read, rates[i].write, true
+		}
+	}
+	return 0, 0, false
+}
+
+func setDeviceRate(rates *[]deviceRate, name string, read uint64, write uint64) {
+	for i := range *rates {
+		if (*rates)[i].name == name {
+			(*rates)[i].read = read
+			(*rates)[i].write = write
+			return
+		}
+	}
+	*rates = append(*rates, deviceRate{name: name, read: read, write: write})
+}
+
+type sampleDeviceGroup struct {
+	kind  int64
+	rates []deviceRate
+}
+
+func (s *Sample) deviceGroups() [2]sampleDeviceGroup {
+	return [2]sampleDeviceGroup{
+		{kind: dashboardDeviceKindNIC, rates: s.interfaces},
+		{kind: dashboardDeviceKindDisk, rates: s.disks},
+	}
+}
+
+func readNetworkCountersInto(counters map[string]deviceCounter) {
 	clear(counters)
 	stats, err := net.IOCounters(true)
 	if err != nil {
@@ -716,11 +653,11 @@ func readNetworkCountersInto(counters map[string]networkCounter) {
 		if name == "" {
 			continue
 		}
-		counters[name] = networkCounter{rxBytes: stats[i].BytesRecv, txBytes: stats[i].BytesSent}
+		counters[name] = deviceCounter{rx: stats[i].BytesRecv, tx: stats[i].BytesSent}
 	}
 }
 
-func readDiskCountersInto(counters map[string]diskCounter) {
+func readDiskCountersInto(counters map[string]deviceCounter) {
 	clear(counters)
 	stats, err := disk.IOCounters()
 	if err != nil {
@@ -735,7 +672,7 @@ func readDiskCountersInto(counters map[string]diskCounter) {
 		if deviceName == "" {
 			continue
 		}
-		counters[deviceName] = diskCounter{readBytes: stat.ReadBytes, writeBytes: stat.WriteBytes}
+		counters[deviceName] = deviceCounter{rx: stat.ReadBytes, tx: stat.WriteBytes}
 	}
 }
 func (c *Collector) updateSocketCounts() {
@@ -761,17 +698,13 @@ func (c *Collector) runSocketWorker(stopCh <-chan struct{}) {
 	}
 }
 
-func sortedInterfacesLocked(interfaces map[string]struct{}) []string {
-	result := make([]string, 0, len(interfaces))
-	for name := range interfaces {
-		result = append(result, name)
-	}
-	sort.Strings(result)
-	return result
+func (c *Collector) deviceListsLocked() ([]string, []string) {
+	return sortedNames(c.networkChannel.filtered), sortedNames(c.diskChannel.filtered)
 }
-func sortedDisksLocked(disks map[string]struct{}) []string {
-	result := make([]string, 0, len(disks))
-	for name := range disks {
+
+func sortedNames(counters map[string]deviceCounter) []string {
+	result := make([]string, 0, len(counters))
+	for name := range counters {
 		result = append(result, name)
 	}
 	sort.Strings(result)

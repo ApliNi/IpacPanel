@@ -1,6 +1,7 @@
 package api
 
 import (
+	"IpacPanel/controller/src/msg"
 	web "IpacPanel/controller/src/web"
 
 	cfg "IpacPanel/controller/src/config"
@@ -12,15 +13,30 @@ import (
 )
 
 type mutationResponseMeta struct {
-	Committed          bool                           `json:"committed"`
-	RuntimeSynced      bool                           `json:"runtime_synced"`
-	HasRequiredFailure bool                           `json:"has_required_failure,omitempty"`
-	Results            []cfg.MutationPostCommitResult `json:"results,omitempty"`
+	RuntimeSynced bool                           `json:"runtime_synced"`
+	Results       []cfg.MutationPostCommitResult `json:"results,omitempty"`
 }
 
 type mutationErrorResponse struct {
 	Error    string               `json:"error"`
 	Mutation mutationResponseMeta `json:"mutation"`
+}
+
+// reportMutationResult 处理 mutation 提交后步骤, 运行时同步失败时写出错误响应并返回 false.
+func reportMutationResult(w http.ResponseWriter, result cfg.MutationRunResult) bool {
+	if result.RuntimeSynced {
+		return true
+	}
+	writeMutationRuntimeSyncError(w, http.StatusInternalServerError, msg.ConfigSavedRuntimeSyncFailed, result)
+	return false
+}
+
+func commitAndReport(w http.ResponseWriter, plan cfg.MutationPlan) bool {
+	if err := cfg.CommitMutationPlan(plan); err != nil {
+		web.WriteAPIError(w, http.StatusInternalServerError, msg.SaveConfigFailed, err)
+		return false
+	}
+	return reportMutationResult(w, cfg.RunMutationPostCommit(plan))
 }
 
 func writeMutationRuntimeSyncError(w http.ResponseWriter, statusCode int, userMessage string, result cfg.MutationRunResult) {
@@ -39,10 +55,8 @@ func writeMutationRuntimeSyncError(w http.ResponseWriter, statusCode int, userMe
 	web.WriteJSONStatus(w, statusCode, mutationErrorResponse{
 		Error: message,
 		Mutation: mutationResponseMeta{
-			Committed:          result.Committed,
-			RuntimeSynced:      result.RuntimeSynced,
-			HasRequiredFailure: result.HasRequiredFailure,
-			Results:            results,
+			RuntimeSynced: result.RuntimeSynced,
+			Results:       results,
 		},
-	}, "")
+	})
 }

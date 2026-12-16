@@ -8,42 +8,27 @@ import (
 	cfg "IpacPanel/controller/src/config"
 )
 
-type Runtime struct {
-	Sessions   SessionStore
-	Origins    *OriginResolver
-	Cookies    *CookieManager
-	CSRF       *CSRFValidator
-	Authorizer *Authorizer
-}
+var (
+	Sessions   = NewMemorySessionStore()
+	Origins    = NewOriginResolver()
+	Cookies    = NewCookieManager(Origins)
+	CSRF       = NewCSRFValidator(Cookies)
+	Authorizer = &authorizer{}
+)
 
-var DefaultRuntime = NewRuntime()
-
-func NewRuntime() *Runtime {
-	origins := NewOriginResolver()
-	cookies := NewCookieManager(origins)
-	return &Runtime{
-		Sessions:   NewMemorySessionStore(),
-		Origins:    origins,
-		Cookies:    cookies,
-		CSRF:       NewCSRFValidator(cookies),
-		Authorizer: NewAuthorizer(),
-	}
-}
-
-func (rt *Runtime) GuardConfig(policy RoutePolicy, errorWriter ErrorWriter, userMarker UserMarker) GuardConfig {
-	runtime := rt.runtime()
+func NewGuardConfig(policy RoutePolicy, errorWriter ErrorWriter, userMarker UserMarker) GuardConfig {
 	return GuardConfig{
 		Policy:         policy,
-		SessionStore:   runtime.Sessions,
-		CookieManager:  runtime.Cookies,
-		CSRFValidator:  runtime.CSRF,
-		OriginResolver: runtime.Origins,
+		SessionStore:   Sessions,
+		CookieManager:  Cookies,
+		CSRFValidator:  CSRF,
+		OriginResolver: Origins,
 		ErrorWriter:    errorWriter,
 		UserMarker:     userMarker,
 	}
 }
 
-func (rt *Runtime) CurrentAuthUser(r *http.Request) (*cfg.AuthUser, bool) {
+func CurrentAuthUser(r *http.Request) (*cfg.AuthUser, bool) {
 	username, ok := UsernameFromRequest(r)
 	if !ok {
 		return nil, false
@@ -51,19 +36,20 @@ func (rt *Runtime) CurrentAuthUser(r *http.Request) (*cfg.AuthUser, bool) {
 	return AuthUserByUsername(username)
 }
 
-func (rt *Runtime) CanAccessInstance(user *cfg.AuthUser, instanceName string) bool {
+func CanAccessInstance(user *cfg.AuthUser, instanceName string) bool {
 	principal, ok := PrincipalFromAuthUser(user)
 	if !ok {
 		return false
 	}
-	return rt.runtime().Authorizer.CanAccessInstance(principal, instanceName)
+	return Authorizer.CanAccessInstance(principal, instanceName)
 }
 
-func (rt *Runtime) runtime() *Runtime {
-	if rt == nil {
-		return DefaultRuntime
+func MustUser(r *http.Request) *cfg.AuthUser {
+	user, ok := CurrentAuthUser(r)
+	if !ok {
+		panic("authz: authenticated user missing from request context")
 	}
-	return rt
+	return user
 }
 
 func AuthUserByUsername(username string) (*cfg.AuthUser, bool) {

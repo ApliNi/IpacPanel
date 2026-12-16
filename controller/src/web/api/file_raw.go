@@ -4,7 +4,6 @@ import (
 	"IpacPanel/controller/src/instancefs"
 	"IpacPanel/controller/src/msg"
 	web "IpacPanel/controller/src/web"
-	"IpacPanel/controller/src/web/authz"
 
 	"fmt"
 	"mime"
@@ -13,19 +12,14 @@ import (
 )
 
 func HandleApiFileRaw(w http.ResponseWriter, r *http.Request) {
-	authedUser, ok := authz.DefaultRuntime.CurrentAuthUser(r)
-	if !ok {
-		web.WriteUnauthorized(w)
-		return
-	}
+	authedUser := web.MustUser(r)
 	sp, _, ok := web.RequireInstanceProcessFromQuery(w, r, authedUser)
 	if !ok {
 		return
 	}
 
-	fs, err := newInstanceFS(sp)
-	if err != nil {
-		web.WriteAPIError(w, http.StatusBadRequest, msg.FilePathInvalid, err)
+	fs, err := instancefs.NewFromProcess(sp)
+	if writeError(w, http.StatusBadRequest, msg.FilePathInvalid, err) {
 		return
 	}
 	targetSafePath, _, err := fs.ResolveRequiredExistingFile(r.URL.Query().Get("path"))
@@ -36,8 +30,7 @@ func HandleApiFileRaw(w http.ResponseWriter, r *http.Request) {
 
 	targetPath := targetSafePath.AbsPath()
 	file, info, err := instancefs.OpenExistingFileSafe(fs.RootPath(), targetPath)
-	if err != nil {
-		web.WriteAPIError(w, http.StatusBadRequest, msg.FilePathInvalid, err)
+	if writeError(w, http.StatusBadRequest, msg.FilePathInvalid, err) {
 		return
 	}
 	defer file.Close()

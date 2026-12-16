@@ -30,6 +30,10 @@ func (o *OriginResolver) IsExternalHTTPS(r *http.Request) bool {
 	return o.RequestExternalScheme(r) == "https"
 }
 
+func IsExternalHTTPS(r *http.Request) bool {
+	return Origins.IsExternalHTTPS(r)
+}
+
 func (o *OriginResolver) IsSameOriginRequest(r *http.Request) bool {
 	if r == nil {
 		return false
@@ -74,25 +78,11 @@ func (o *OriginResolver) RequestExternalHost(r *http.Request) string {
 }
 
 func trustedForwardedHost(r *http.Request) string {
-	if r == nil || !cfg.IsTrustedProxyIP(remoteIP(r)) {
+	if r == nil || !cfg.IsTrustedProxyIP(RemoteIP(r)) {
 		return ""
 	}
-	forwarded := strings.TrimSpace(r.Header.Get("Forwarded"))
-	if forwarded != "" {
-		parts := strings.Split(forwarded, ",")
-		for _, part := range parts {
-			segments := strings.Split(part, ";")
-			for _, segment := range segments {
-				kv := strings.SplitN(strings.TrimSpace(segment), "=", 2)
-				if len(kv) != 2 || !strings.EqualFold(strings.TrimSpace(kv[0]), "host") {
-					continue
-				}
-				host := strings.Trim(strings.TrimSpace(kv[1]), `"`)
-				if host != "" {
-					return host
-				}
-			}
-		}
+	if host := forwardedParam(r, "host", nil); host != "" {
+		return host
 	}
 	host := strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
 	if host == "" {
@@ -105,24 +95,11 @@ func trustedForwardedHost(r *http.Request) string {
 }
 
 func trustedForwardedProto(r *http.Request) string {
-	if r == nil || !cfg.IsTrustedProxyIP(remoteIP(r)) {
+	if r == nil || !cfg.IsTrustedProxyIP(RemoteIP(r)) {
 		return ""
 	}
-	forwarded := strings.TrimSpace(r.Header.Get("Forwarded"))
-	if forwarded != "" {
-		parts := strings.Split(forwarded, ",")
-		for _, part := range parts {
-			segments := strings.Split(part, ";")
-			for _, segment := range segments {
-				kv := strings.SplitN(strings.TrimSpace(segment), "=", 2)
-				if len(kv) != 2 || !strings.EqualFold(strings.TrimSpace(kv[0]), "proto") {
-					continue
-				}
-				if proto := normalizeForwardedProto(strings.Trim(strings.TrimSpace(kv[1]), `"`)); proto != "" {
-					return proto
-				}
-			}
-		}
+	if proto := forwardedParam(r, "proto", normalizeForwardedProto); proto != "" {
+		return proto
 	}
 	proto := strings.TrimSpace(r.Header.Get("X-Forwarded-Proto"))
 	if proto == "" {
@@ -132,6 +109,25 @@ func trustedForwardedProto(r *http.Request) string {
 		proto = proto[:idx]
 	}
 	return normalizeForwardedProto(proto)
+}
+
+func forwardedParam(r *http.Request, key string, normalize func(string) string) string {
+	if normalize == nil {
+		normalize = func(value string) string { return value }
+	}
+	forwarded := strings.TrimSpace(r.Header.Get("Forwarded"))
+	for _, part := range strings.Split(forwarded, ",") {
+		for _, segment := range strings.Split(part, ";") {
+			kv := strings.SplitN(strings.TrimSpace(segment), "=", 2)
+			if len(kv) != 2 || !strings.EqualFold(strings.TrimSpace(kv[0]), key) {
+				continue
+			}
+			if value := normalize(strings.Trim(strings.TrimSpace(kv[1]), `"`)); value != "" {
+				return value
+			}
+		}
+	}
+	return ""
 }
 
 func normalizeForwardedProto(proto string) string {
@@ -145,7 +141,7 @@ func normalizeForwardedProto(proto string) string {
 	return ""
 }
 
-func remoteIP(r *http.Request) string {
+func RemoteIP(r *http.Request) string {
 	if r == nil {
 		return ""
 	}

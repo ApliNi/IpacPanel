@@ -96,25 +96,12 @@ func ResolveFileListJumpPath(sp *process.InstanceProcess, requestedPath string) 
 	if err != nil {
 		return "", "", err
 	}
-	targetPath := filepath.Clean(osPath)
-	if err := EnsureResolvedPathWithinInstanceRoot(sp, targetPath); err != nil {
-		return "", "", err
-	}
-
-	rootReal, err := filepath.EvalSymlinks(rootPath)
-	if err != nil {
-		return "", "", fmt.Errorf(msg.InstanceRootPathInvalidFmt, err)
-	}
-	targetReal, err := filepath.EvalSymlinks(targetPath)
-	if err != nil {
-		return "", "", fmt.Errorf(msg.PathInvalidFmt, err)
-	}
-	relToRoot, err := filepath.Rel(rootReal, targetReal)
+	_, rel, err := alignPathWithinRoot(rootPath, osPath)
 	if err != nil {
 		return "", "", err
 	}
-	if relToRoot == "." {
+	if rel == "." {
 		return rootPath, "", nil
 	}
-	return rootPath, filepath.ToSlash(relToRoot), nil
+	return rootPath, filepath.ToSlash(rel), nil
 }

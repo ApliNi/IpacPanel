@@ -5,6 +5,7 @@ import (
 	"IpacPanel/controller/src/msg"
 	"IpacPanel/daemon/terminal"
 	"IpacPanel/daemon/version"
+	"IpacPanel/internal/appdir"
 	"bytes"
 	"errors"
 	"fmt"
@@ -32,7 +33,7 @@ const (
 	DefaultTerminalRows = defaultTerminalRows
 	DisplayTimeLayout   = "2006/01/02 15:04:05"
 	FileTimeLayout      = "2006-01-02 15:04:05"
-	MinHistorySizeKB    = 2
+	UngroupedGroupLabel = "UNGROUPED"
 )
 
 var (
@@ -66,7 +67,7 @@ const (
 	maxTasksPerInstance             = 512
 	minAutoIntervalMS               = 0
 	maxAutoIntervalMS               = 86400000
-	minHistorySizeKB                = MinHistorySizeKB
+	minHistorySizeKB                = 2
 	maxHistorySizeKB                = 65536
 	minMetricsMemoryMin             = 1
 	maxMetricsMemoryMin             = 10080
@@ -188,11 +189,18 @@ func ValidateUserPassword(password string) error {
 }
 
 func NormalizeUserScopeInstances(values []string) []string {
-	return normalizeLimitedStringList(values, maxInstanceNameLen, MaxUserScopeItems)
+	return normalizeUserScope(values, maxInstanceNameLen)
 }
 
 func NormalizeUserScopeGroups(values []string) []string {
-	return normalizeLimitedStringList(values, maxGroupNameLen, MaxUserScopeItems)
+	return normalizeUserScope(values, maxGroupNameLen)
+}
+
+func normalizeUserScope(values []string, maxLen int) []string {
+	if len(values) == 0 || maxLen <= 0 || MaxUserScopeItems <= 0 {
+		return nil
+	}
+	return filterUniqueStrings(values, maxLen, MaxUserScopeItems, true)
 }
 
 func NormalizeWebTitle(title string) string {
@@ -400,7 +408,10 @@ func NormalizeWebConfig(webConfig WebConfig) WebConfig {
 }
 
 func NormalizeTrustedProxyIPs(values []string) []string {
-	items := normalizePathList(values)
+	var items []string
+	if len(values) > 0 && maxTrustedProxyIPLen > 0 {
+		items = filterUniqueStrings(values, maxTrustedProxyIPLen, 0, false)
+	}
 	if len(items) > maxTrustedProxyIPs {
 		items = items[:maxTrustedProxyIPs]
 	}
@@ -510,18 +521,10 @@ func uniqueName(name string, exists func(string) bool) string {
 	}
 }
 
-func UniqueInstanceName(name string, exists func(string) bool) string {
-	return uniqueName(name, exists)
-}
-
-func UniqueUserName(name string, exists func(string) bool) string {
-	return uniqueName(name, exists)
-}
-
 func EnsureUniqueInstanceNames(instances []Instance) {
 	seen := make(map[string]struct{}, len(instances))
 	for i := range instances {
-		instances[i].Name = UniqueInstanceName(instances[i].Name, func(candidate string) bool {
+		instances[i].Name = uniqueName(instances[i].Name, func(candidate string) bool {
 			_, ok := seen[candidate]
 			return ok
 		})
@@ -534,7 +537,7 @@ func EnsureUniqueInstanceNames(instances []Instance) {
 func EnsureUniqueUserNames(users []AuthUser) {
 	seen := make(map[string]struct{}, len(users))
 	for i := range users {
-		users[i].User = UniqueUserName(users[i].User, func(candidate string) bool {
+		users[i].User = uniqueName(users[i].User, func(candidate string) bool {
 			_, ok := seen[candidate]
 			return ok
 		})
@@ -549,63 +552,7 @@ func NewDefaultConfig() Config {
 }
 
 func init() {
-	appBaseDir = detectAppBaseDir()
-}
-
-func pathExists(path string) bool {
-	path = strings.TrimSpace(path)
-	if path == "" {
-		return false
-	}
-	_, err := os.Stat(path)
-	return err == nil
-}
-
-func looksLikeAppBaseDir(dir string) bool {
-	dir = strings.TrimSpace(dir)
-	if dir == "" {
-		return false
-	}
-	dir = filepath.Clean(dir)
-	if pathExists(filepath.Join(dir, "data")) {
-		return true
-	}
-	if pathExists(filepath.Join(dir, "go.mod")) && pathExists(filepath.Join(dir, "src")) {
-		return true
-	}
-	return false
-}
-
-func detectAppBaseDir() string {
-	wd, err := os.Getwd()
-	if err == nil {
-		wd = strings.TrimSpace(wd)
-		if wd != "" {
-			wd = filepath.Clean(wd)
-			if looksLikeAppBaseDir(wd) {
-				return wd
-			}
-		}
-	}
-
-	exePath, err := os.Executable()
-	if err == nil {
-		if resolved, resolveErr := filepath.EvalSymlinks(exePath); resolveErr == nil {
-			exePath = resolved
-		}
-		dir := strings.TrimSpace(filepath.Dir(exePath))
-		if dir != "" {
-			dir = filepath.Clean(dir)
-			if looksLikeAppBaseDir(dir) {
-				return dir
-			}
-			return dir
-		}
-	}
-	if wd != "" {
-		return filepath.Clean(wd)
-	}
-	return "."
+	appBaseDir = appdir.Detect()
 }
 
 func GetAppBaseDir() string {
@@ -613,14 +560,7 @@ func GetAppBaseDir() string {
 }
 
 func ResolveAppPath(path string) string {
-	path = strings.TrimSpace(path)
-	if path == "" {
-		return filepath.Clean(appBaseDir)
-	}
-	if filepath.IsAbs(path) {
-		return filepath.Clean(path)
-	}
-	return filepath.Clean(filepath.Join(appBaseDir, path))
+	return appdir.Resolve(appBaseDir, path)
 }
 
 func ResolveDataPath(name string) string {
@@ -673,6 +613,9 @@ func ApplyInstanceDefaults(ins *Instance) {
 	}
 	ins.Tasks = NormalizeInstanceTasks(ins.Tasks)
 	ins.Notes = NormalizeInstanceNotesText(ins.Notes)
+	ins.AccessLinks = normalizeInstanceAccessLinksText(ins.AccessLinks)
+	ins.StartPriority = NormalizeStartPriorityPtr(ins.StartPriority)
+	ins.RestartInterval = NormalizeRestartIntervalPtr(ins.RestartInterval)
 }
 
 func ResolveInstancePath(path string) (string, error) {
@@ -688,7 +631,7 @@ func ResolveInstancePath(path string) (string, error) {
 
 func NormalizeGroupNameForStorage(group string) string {
 	g := strings.TrimSpace(group)
-	if strings.EqualFold(g, "UNGROUPED") {
+	if strings.EqualFold(g, UngroupedGroupLabel) {
 		return ""
 	}
 	return g
@@ -699,21 +642,22 @@ type legacyMetricsConfig struct {
 	DeviceFilter *[]string `yaml:"device_filter"`
 }
 
+// 全部使用指针, 以便区分"文件中未出现"与"零值".
 type persistedConfig struct {
-	DataVersion              int            `yaml:"data_version"`
-	WebTitle                 string         `yaml:"web_title"`
-	Listen                   string         `yaml:"listen"`
-	HistorySize              int            `yaml:"history_size"`
-	AutoStartInterval        int            `yaml:"auto_start_interval"`
+	DataVersion              *int           `yaml:"data_version"`
+	WebTitle                 *string        `yaml:"web_title"`
+	Listen                   *string        `yaml:"listen"`
+	HistorySize              *int           `yaml:"history_size"`
+	AutoStartInterval        *int           `yaml:"auto_start_interval"`
 	AutoRestartInterval      *int           `yaml:"auto_restart_interval,omitempty"`
-	TaskTimezone             string         `yaml:"task_timezone"`
-	InstanceUpdateStagingDir string         `yaml:"instance_update_staging_dir"`
-	InstanceUpdateAutoCreate bool           `yaml:"instance_update_auto_create"`
+	TaskTimezone             *string        `yaml:"task_timezone"`
+	InstanceUpdateStagingDir *string        `yaml:"instance_update_staging_dir"`
+	InstanceUpdateAutoCreate *bool          `yaml:"instance_update_auto_create"`
 	TrustedProxyIPs          *[]string      `yaml:"trusted_proxy_ips"`
 	Metrics                  *MetricsConfig `yaml:"metrics"`
-	Web                      WebConfig      `yaml:"web"`
+	Web                      *WebConfig     `yaml:"web"`
 	Pow                      *PowConfig     `yaml:"pow"`
-	Debug                    bool           `yaml:"debug"`
+	Debug                    *bool          `yaml:"debug"`
 }
 
 func makePersistedConfig(cfg Config) persistedConfig {
@@ -723,21 +667,31 @@ func makePersistedConfig(cfg Config) persistedConfig {
 	pow := cfg.Pow
 	normalizePowConfig(&pow)
 	trustedProxyIPs := NormalizeTrustedProxyIPs(cfg.TrustedProxyIPs)
+	dataVersion := version.ControllerDataVersion
+	webTitle := NormalizeWebTitle(cfg.WebTitle)
+	listen := NormalizeListenAddress(cfg.Listen)
+	historySize := NormalizeHistorySize(cfg.HistorySize)
+	autoStartInterval := NormalizeAutoStartInterval(cfg.AutoStartInterval)
+	taskTimezone := NormalizeTaskTimezone(cfg.TaskTimezone)
+	stagingDir := NormalizeSettingsInstanceUpdateStagingDir(cfg.InstanceUpdateStagingDir)
+	autoCreate := cfg.InstanceUpdateAutoCreate
+	web := NormalizeWebConfig(cfg.Web)
+	debug := cfg.Debug
 	return persistedConfig{
-		DataVersion:              version.ControllerDataVersion,
-		WebTitle:                 NormalizeWebTitle(cfg.WebTitle),
-		Listen:                   NormalizeListenAddress(cfg.Listen),
-		HistorySize:              NormalizeHistorySize(cfg.HistorySize),
-		AutoStartInterval:        NormalizeAutoStartInterval(cfg.AutoStartInterval),
+		DataVersion:              &dataVersion,
+		WebTitle:                 &webTitle,
+		Listen:                   &listen,
+		HistorySize:              &historySize,
+		AutoStartInterval:        &autoStartInterval,
 		AutoRestartInterval:      &autoRestartInterval,
-		TaskTimezone:             NormalizeTaskTimezone(cfg.TaskTimezone),
-		InstanceUpdateStagingDir: NormalizeSettingsInstanceUpdateStagingDir(cfg.InstanceUpdateStagingDir),
-		InstanceUpdateAutoCreate: cfg.InstanceUpdateAutoCreate,
+		TaskTimezone:             &taskTimezone,
+		InstanceUpdateStagingDir: &stagingDir,
+		InstanceUpdateAutoCreate: &autoCreate,
 		TrustedProxyIPs:          &trustedProxyIPs,
 		Metrics:                  &metrics,
-		Web:                      NormalizeWebConfig(cfg.Web),
+		Web:                      &web,
 		Pow:                      &pow,
-		Debug:                    cfg.Debug,
+		Debug:                    &debug,
 	}
 }
 
@@ -761,66 +715,63 @@ func unmarshalPersistedConfig(data []byte) (Config, *legacyMetricsConfig, error)
 		return Config{}, nil, err
 	}
 	cfg := NewDefaultConfig()
-
-	var decoded struct {
-		DataVersion              *int                 `yaml:"data_version"`
-		Metrics                  *legacyMetricsConfig `yaml:"metrics"`
-		WebTitle                 *string              `yaml:"web_title"`
-		Listen                   *string              `yaml:"listen"`
-		HistorySize              *int                 `yaml:"history_size"`
-		AutoStartInterval        *int                 `yaml:"auto_start_interval"`
-		TaskTimezone             *string              `yaml:"task_timezone"`
-		InstanceUpdateStagingDir *string              `yaml:"instance_update_staging_dir"`
-		InstanceUpdateAutoCreate *bool                `yaml:"instance_update_auto_create"`
-		Web                      *WebConfig           `yaml:"web"`
-		Debug                    *bool                `yaml:"debug"`
+	if persisted.DataVersion != nil {
+		cfg.DataVersion = *persisted.DataVersion
 	}
-	if err := yaml.Unmarshal(data, &decoded); err != nil {
-		return Config{}, nil, err
+	if persisted.WebTitle != nil {
+		cfg.WebTitle = NormalizeWebTitle(*persisted.WebTitle)
 	}
-	if decoded.DataVersion != nil {
-		cfg.DataVersion = *decoded.DataVersion
+	if persisted.Listen != nil {
+		cfg.Listen = NormalizeListenAddress(*persisted.Listen)
 	}
-	if decoded.WebTitle != nil {
-		cfg.WebTitle = NormalizeWebTitle(*decoded.WebTitle)
+	if persisted.HistorySize != nil {
+		cfg.HistorySize = *persisted.HistorySize
 	}
-	if decoded.Listen != nil {
-		cfg.Listen = NormalizeListenAddress(*decoded.Listen)
-	}
-	if decoded.HistorySize != nil {
-		cfg.HistorySize = *decoded.HistorySize
-	}
-	if decoded.AutoStartInterval != nil {
-		cfg.AutoStartInterval = *decoded.AutoStartInterval
+	if persisted.AutoStartInterval != nil {
+		cfg.AutoStartInterval = *persisted.AutoStartInterval
 	}
 	if persisted.AutoRestartInterval != nil {
 		cfg.AutoRestartInterval = *persisted.AutoRestartInterval
 	}
-	if decoded.TaskTimezone != nil {
-		cfg.TaskTimezone = NormalizeTaskTimezone(*decoded.TaskTimezone)
+	if persisted.TaskTimezone != nil {
+		cfg.TaskTimezone = NormalizeTaskTimezone(*persisted.TaskTimezone)
 	}
-	if decoded.InstanceUpdateStagingDir != nil {
-		cfg.InstanceUpdateStagingDir = NormalizeSettingsInstanceUpdateStagingDir(*decoded.InstanceUpdateStagingDir)
+	if persisted.InstanceUpdateStagingDir != nil {
+		cfg.InstanceUpdateStagingDir = NormalizeSettingsInstanceUpdateStagingDir(*persisted.InstanceUpdateStagingDir)
 	}
-	if decoded.InstanceUpdateAutoCreate != nil {
-		cfg.InstanceUpdateAutoCreate = *decoded.InstanceUpdateAutoCreate
+	if persisted.InstanceUpdateAutoCreate != nil {
+		cfg.InstanceUpdateAutoCreate = *persisted.InstanceUpdateAutoCreate
 	}
 	if persisted.TrustedProxyIPs != nil {
-		cfg.TrustedProxyIPs = append([]string(nil), (*persisted.TrustedProxyIPs)...)
+		cfg.TrustedProxyIPs = append([]string{}, (*persisted.TrustedProxyIPs)...)
 	}
 	if persisted.Metrics != nil {
 		cfg.Metrics = *persisted.Metrics
 	}
-	if decoded.Web != nil {
-		cfg.Web = *decoded.Web
+	if persisted.Web != nil {
+		cfg.Web = *persisted.Web
 	}
 	if persisted.Pow != nil {
 		cfg.Pow = *persisted.Pow
 	}
-	if decoded.Debug != nil {
-		cfg.Debug = *decoded.Debug
+	if persisted.Debug != nil {
+		cfg.Debug = *persisted.Debug
 	}
-	return cfg, decoded.Metrics, nil
+	if cfg.DataVersion >= version.ControllerDataVersion {
+		return cfg, nil, nil
+	}
+	return cfg, decodeLegacyMetricsConfig(data), nil
+}
+
+// decodeLegacyMetricsConfig 单独解析旧版共用的 device_filter, 仅迁移路径需要.
+func decodeLegacyMetricsConfig(data []byte) *legacyMetricsConfig {
+	var raw struct {
+		Metrics *legacyMetricsConfig `yaml:"metrics"`
+	}
+	if err := yaml.Unmarshal(data, &raw); err != nil {
+		return nil
+	}
+	return raw.Metrics
 }
 
 func writeConfigAtomic(path string, data []byte) error {
@@ -831,19 +782,28 @@ func writeConfigAtomic(path string, data []byte) error {
 	return file.WriteFile(path, data, file.Options{Overwrite: true, Mode: 0600, SyncDir: true})
 }
 
-func loadAuth() ([]AuthUser, error) {
-	data, err := os.ReadFile(ResolveDataPath("auth.yml"))
+func loadYAMLDataFile(name string, out any) error {
+	data, err := os.ReadFile(ResolveDataPath(name))
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, nil
+			return nil
 		}
-		return nil, err
+		return err
 	}
+	return yaml.Unmarshal(data, out)
+}
+
+func saveYAMLDataFile(name string, in any) error {
+	data, err := yaml.Marshal(in)
+	if err != nil {
+		return err
+	}
+	return writeConfigAtomic(ResolveDataPath(name), data)
+}
+
+func loadAuth() ([]AuthUser, error) {
 	var users []AuthUser
-	if err := yaml.Unmarshal(data, &users); err != nil {
-		return nil, err
-	}
-	return users, nil
+	return users, loadYAMLDataFile("auth.yml", &users)
 }
 
 func loadNormalizedAuth() ([]AuthUser, error) {
@@ -864,34 +824,16 @@ func loadNormalizedAuth() ([]AuthUser, error) {
 }
 
 func saveAuth(users []AuthUser) error {
-	data, err := yaml.Marshal(users)
-	if err != nil {
-		return err
-	}
-	return writeConfigAtomic(ResolveDataPath("auth.yml"), data)
+	return saveYAMLDataFile("auth.yml", users)
 }
 
 func loadInstances() ([]Instance, error) {
-	data, err := os.ReadFile(ResolveDataPath("instances.yml"))
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
-		return nil, err
-	}
 	var instances []Instance
-	if err := yaml.Unmarshal(data, &instances); err != nil {
-		return nil, err
-	}
-	return instances, nil
+	return instances, loadYAMLDataFile("instances.yml", &instances)
 }
 
 func saveInstances(instances []Instance) error {
-	data, err := yaml.Marshal(instances)
-	if err != nil {
-		return err
-	}
-	return writeConfigAtomic(ResolveDataPath("instances.yml"), data)
+	return saveYAMLDataFile("instances.yml", instances)
 }
 
 func migrateInstanceUpdateStagingDir(raw string) string {
@@ -939,57 +881,35 @@ func migrateLegacyMetricsConfig(metrics *MetricsConfig, legacy *legacyMetricsCon
 
 func LoadConfig() error {
 	data, err := os.ReadFile(ResolveDataPath("config.yml"))
+	newFile := false
 	if err != nil {
 		if !os.IsNotExist(err) {
 			return fmt.Errorf(msg.ReadConfigFileFailedFmt, err)
 		}
 		log.Printf(msg.ConfigFileMissingUseDefaultLog)
-		CurrentConfig = NewDefaultConfig()
-		authUsers, authErr := loadNormalizedAuth()
-		if authErr != nil {
-			return fmt.Errorf(msg.ReadAuthFileFailedFmt, authErr)
-		}
-		CurrentConfig.Auth = authUsers
-		instances, instancesErr := loadInstances()
-		if instancesErr != nil {
-			return fmt.Errorf(msg.ReadInstancesFileFailedFmt, instancesErr)
-		}
-		CurrentConfig.Instances = instances
-		NormalizeConfig()
-		if err := ValidateTaskTimezone(CurrentConfig.TaskTimezone); err != nil {
-			return err
-		}
-		if InitializeInstanceRegistryHook != nil {
-			InitializeInstanceRegistryHook(CurrentConfig.Instances)
-		}
-		ManagerMu.RLock()
-		cfg := CloneConfigLocked()
-		ManagerMu.RUnlock()
-		if err := CreateConfigFileSnapshot(cfg); err != nil {
-			return fmt.Errorf(msg.CreateConfigFileFailedFmt, err)
-		}
-		if err := ensureAdminUserAuthOnly(); err != nil {
-			return err
-		}
-		return nil
+		newFile = true
 	}
 
-	loadedCfg, legacyMetrics, err := unmarshalPersistedConfig(data)
-	if err != nil {
-		return err
-	}
 	needsSave := false
-	if loadedCfg.DataVersion < version.ControllerDataVersion {
-		loadedCfg = migrateConfig(loadedCfg, legacyMetrics)
-		needsSave = true
+	if newFile {
+		CurrentConfig = NewDefaultConfig()
+	} else {
+		loadedCfg, legacyMetrics, err := unmarshalPersistedConfig(data)
+		if err != nil {
+			return err
+		}
+		needsSave = loadedCfg.DataVersion < version.ControllerDataVersion
+		if needsSave {
+			loadedCfg = migrateConfig(loadedCfg, legacyMetrics)
+		}
+		CurrentConfig = loadedCfg
 	}
-	CurrentConfig = loadedCfg
+
 	authUsers, err := loadNormalizedAuth()
 	if err != nil {
 		return fmt.Errorf(msg.ReadAuthFileFailedFmt, err)
 	}
 	CurrentConfig.Auth = authUsers
-
 	instances, err := loadInstances()
 	if err != nil {
 		return fmt.Errorf(msg.ReadInstancesFileFailedFmt, err)
@@ -1003,6 +923,20 @@ func LoadConfig() error {
 	if InitializeInstanceRegistryHook != nil {
 		InitializeInstanceRegistryHook(CurrentConfig.Instances)
 	}
+
+	if newFile {
+		ManagerMu.RLock()
+		cfg := CloneConfigLocked()
+		ManagerMu.RUnlock()
+		if err := CreateConfigFileSnapshot(cfg); err != nil {
+			return fmt.Errorf(msg.CreateConfigFileFailedFmt, err)
+		}
+		if err := ensureAdminUserAuthOnly(); err != nil {
+			return err
+		}
+		return nil
+	}
+
 	if err := EnsureAdminUser(); err != nil {
 		return err
 	}
@@ -1109,10 +1043,8 @@ func CloneAuthUser(u *AuthUser) *AuthUser {
 	if u == nil {
 		return nil
 	}
-	cp := *u
-	cp.AllowInstances = append([]string(nil), NormalizeUserScopeInstances(u.AllowInstances)...)
-	cp.AllowGroups = append([]string(nil), NormalizeUserScopeGroups(u.AllowGroups)...)
-	return &cp
+	cloned := CloneAuthUsers([]AuthUser{*u})
+	return &cloned[0]
 }
 
 func CloneAuthUsers(users []AuthUser) []AuthUser {
@@ -1124,8 +1056,6 @@ func CloneAuthUsers(users []AuthUser) []AuthUser {
 		u := users[i]
 		u.AllowInstances = NormalizeUserScopeInstances(u.AllowInstances)
 		u.AllowGroups = NormalizeUserScopeGroups(u.AllowGroups)
-		u.AllowInstances = append([]string(nil), u.AllowInstances...)
-		u.AllowGroups = append([]string(nil), u.AllowGroups...)
 		out[i] = u
 	}
 	return out
@@ -1156,15 +1086,6 @@ func CloneConfigLocked() Config {
 	return cfg
 }
 
-func NormalizeInstanceRequest(req *Instance) {
-	ApplyInstanceDefaults(req)
-	req.AccessLinks = normalizeInstanceAccessLinksText(req.AccessLinks)
-	req.Notes = NormalizeInstanceNotesText(req.Notes)
-	req.Tasks = NormalizeInstanceTasks(req.Tasks)
-	req.StartPriority = NormalizeStartPriorityPtr(req.StartPriority)
-	req.RestartInterval = NormalizeRestartIntervalPtr(req.RestartInterval)
-}
-
 func NormalizeConfig() {
 	CurrentConfig.DataVersion = version.ControllerDataVersion
 	CurrentConfig.WebTitle = NormalizeWebTitle(CurrentConfig.WebTitle)
@@ -1185,11 +1106,7 @@ func NormalizeConfig() {
 	EnsureUniqueUserNames(CurrentConfig.Auth)
 	for i := range CurrentConfig.Instances {
 		ApplyInstanceDefaults(&CurrentConfig.Instances[i])
-		CurrentConfig.Instances[i].AccessLinks = normalizeInstanceAccessLinksText(CurrentConfig.Instances[i].AccessLinks)
-		CurrentConfig.Instances[i].Notes = NormalizeInstanceNotesText(CurrentConfig.Instances[i].Notes)
 		CurrentConfig.Instances[i].Name = NormalizeInstanceNameForStorage(CurrentConfig.Instances[i].Name)
-		CurrentConfig.Instances[i].StartPriority = NormalizeStartPriorityPtr(CurrentConfig.Instances[i].StartPriority)
-		CurrentConfig.Instances[i].RestartInterval = NormalizeRestartIntervalPtr(CurrentConfig.Instances[i].RestartInterval)
 	}
 	EnsureUniqueInstanceNames(CurrentConfig.Instances)
 }
@@ -1212,19 +1129,20 @@ func GetDebug() bool {
 	return CurrentConfig.Debug
 }
 
-func normalizePowValue(value int, fallback int) int {
-	if value < 1 {
-		return fallback
-	}
-	return value
-}
-
 func normalizePowConfig(pow *PowConfig) {
 	if pow == nil {
 		return
 	}
-	pow.Steps = clampInt(normalizePowValue(pow.Steps, defaultConfig.Pow.Steps), minPowSteps, maxPowSteps)
-	pow.TimestampMaxSkew = clampInt(normalizePowValue(pow.TimestampMaxSkew, defaultConfig.Pow.TimestampMaxSkew), minPowTimestampSkew, maxPowTimestampSkew)
+	steps := pow.Steps
+	if steps < 1 {
+		steps = defaultConfig.Pow.Steps
+	}
+	skew := pow.TimestampMaxSkew
+	if skew < 1 {
+		skew = defaultConfig.Pow.TimestampMaxSkew
+	}
+	pow.Steps = clampInt(steps, minPowSteps, maxPowSteps)
+	pow.TimestampMaxSkew = clampInt(skew, minPowTimestampSkew, maxPowTimestampSkew)
 }
 
 func NormalizePowConfig(pow PowConfig) PowConfig {
@@ -1283,20 +1201,6 @@ func filterUniqueStrings(values []string, maxLen int, maxItems int, truncate boo
 	return out
 }
 
-func normalizePathList(paths []string) []string {
-	if len(paths) == 0 || maxTrustedProxyIPLen <= 0 {
-		return nil
-	}
-	return filterUniqueStrings(paths, maxTrustedProxyIPLen, 0, false)
-}
-
-func normalizeLimitedStringList(values []string, maxLen int, maxItems int) []string {
-	if len(values) == 0 || maxLen <= 0 || maxItems <= 0 {
-		return nil
-	}
-	return filterUniqueStrings(values, maxLen, maxItems, true)
-}
-
 func ValidateInstanceConfig(ins *Instance) error {
 	if ins == nil {
 		return errors.New(msg.InstanceConfigRequired)
@@ -1337,9 +1241,6 @@ func ValidateInstanceConfig(ins *Instance) error {
 	if err := ValidateStringLength(ins.CleanupCommand, maxCleanupCommandLen, errors.New(msg.CleanupCommandTooLong)); err != nil {
 		return err
 	}
-	if err := validateInstanceAccessLinksText(ins.AccessLinks); err != nil {
-		return err
-	}
 	if err := ValidateInstanceNotes(ins.Notes); err != nil {
 		return err
 	}
@@ -1369,17 +1270,6 @@ func NormalizeRestartIntervalPtr(value *int) *int {
 	return &normalized
 }
 
-func validateInstanceAccessLinksText(text string) error {
-	trimmed := normalizeInstanceAccessLinksText(text)
-	if trimmed == "" {
-		return nil
-	}
-	if utf8.RuneCountInString(trimmed) > maxAccessLinksTextLen {
-		return errors.New(msg.AccessLinksTooLong)
-	}
-	return nil
-}
-
 func NormalizeInstanceNotesText(text string) string {
 	return strings.TrimSpace(strings.ReplaceAll(text, "\r\n", "\n"))
 }
@@ -1389,11 +1279,6 @@ func ValidateInstanceNotes(text string) error {
 		return errors.New(msg.NotesTooLong)
 	}
 	return nil
-}
-
-func normalizeTaskName(name string) string {
-	name = strings.TrimSpace(nameRegex.ReplaceAllString(strings.TrimSpace(name), "_"))
-	return name
 }
 
 func NormalizeInstanceTasks(tasks []Task) []Task {
@@ -1407,7 +1292,7 @@ func NormalizeInstanceTasks(tasks []Task) []Task {
 	out := make([]Task, 0, limit)
 	for i := 0; i < limit; i++ {
 		t := tasks[i]
-		t.Name = normalizeTaskName(t.Name)
+		t.Name = NormalizeInstanceNameForStorage(t.Name)
 		t.Expr = strings.TrimSpace(t.Expr)
 		t.Action = strings.TrimSpace(t.Action)
 		if t.Action != "stop" && t.Action != "restart" {

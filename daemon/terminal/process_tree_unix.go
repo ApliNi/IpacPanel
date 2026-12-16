@@ -54,20 +54,7 @@ func (t *ProcessTree) AttachCommand(cmd *exec.Cmd) error {
 	if cmd == nil || cmd.Process == nil {
 		return errors.New("process is not started")
 	}
-	pgid, err := syscall.Getpgid(cmd.Process.Pid)
-	if err != nil {
-		if errors.Is(err, syscall.ESRCH) {
-			return ErrProcessAlreadyExited
-		}
-		return fmt.Errorf("get process group: %w", err)
-	}
-	if err := validateManagedProcessGroup(pgid); err != nil {
-		return err
-	}
-	t.mu.Lock()
-	t.pgid = pgid
-	t.mu.Unlock()
-	return nil
+	return t.AttachPID(cmd.Process.Pid)
 }
 
 func (t *ProcessTree) AttachPID(pid int) error {

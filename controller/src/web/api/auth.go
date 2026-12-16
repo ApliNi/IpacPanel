@@ -42,19 +42,19 @@ func HandleApiAuthPow(w http.ResponseWriter, r *http.Request) {
 func HandleApiAuthLogin(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	var req loginRequest
-	if !web.DecodeJSONBody(w, r, &req) {
+	if !web.DecodeJSONBody(w, r, &req, 0) {
 		return
 	}
 	username := authz.NormalizeUsername(req.User)
 	password := req.Pass
 	if err := cfg.ValidateUserName(username); err != nil {
 		loginFailureDelay()
-		writeUserNameValidationError(w, err)
+		web.WriteAPIError(w, http.StatusBadRequest, err.Error(), err)
 		return
 	}
 	if err := cfg.ValidateUserPassword(password); err != nil {
 		loginFailureDelay()
-		writeUserPasswordValidationError(w, err)
+		web.WriteAPIError(w, http.StatusBadRequest, err.Error(), err)
 		return
 	}
 	if username == "" || strings.TrimSpace(password) == "" {
@@ -89,14 +89,14 @@ func HandleApiAuthLogin(w http.ResponseWriter, r *http.Request) {
 		web.WriteAPIError(w, http.StatusUnauthorized, msg.InvalidUsernameOrPassword, nil)
 		return
 	}
+
 	web.MarkRequestUser(w, username)
 
-	token, err := authz.DefaultRuntime.Sessions.GetOrCreateUserToken(username)
-	if err != nil {
-		web.WriteAPIError(w, http.StatusInternalServerError, msg.GenerateTokenFailed, err)
+	token, err := authz.Sessions.GetOrCreateUserToken(username)
+	if writeError(w, http.StatusInternalServerError, msg.GenerateTokenFailed, err) {
 		return
 	}
-	csrfToken, err := authz.DefaultRuntime.Cookies.EnsureCSRFCookie(w, r)
+	csrfToken, err := authz.Cookies.EnsureCSRFCookie(w, r)
 	if err != nil || csrfToken == "" {
 		if err == nil {
 			err = errors.New(msg.GeneratedCSRFTokenEmpty)
@@ -105,46 +105,35 @@ func HandleApiAuthLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	authz.DefaultRuntime.Cookies.WriteAuthCookie(w, r, token)
+	authz.Cookies.WriteAuthCookie(w, r, token)
 	web.WriteOK(w, map[string]bool{"ok": true})
 }
 
 func HandleApiAuthLogout(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	authedUser, ok := authz.DefaultRuntime.CurrentAuthUser(r)
-	if !ok {
-		web.WriteUnauthorized(w)
-		return
-	}
+	authedUser := web.MustUser(r)
 
 	username := authedUser.User
 	disconnectUserWS(username)
-	authz.DefaultRuntime.Cookies.ClearAuthCookie(w, r)
-	authz.DefaultRuntime.Cookies.ClearCSRFCookie(w, r)
+	authz.Cookies.ClearAuthCookie(w, r)
+	authz.Cookies.ClearCSRFCookie(w, r)
 
-	web.MarkRequestUser(w, username)
 	web.WriteOK(w, map[string]bool{"ok": true})
 }
 
 func HandleApiAuthReset(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	authedUser, ok := authz.DefaultRuntime.CurrentAuthUser(r)
-	if !ok {
-		web.WriteUnauthorized(w)
-		return
-	}
+	authedUser := web.MustUser(r)
 
 	username := authedUser.User
-	_, err := authz.DefaultRuntime.Sessions.ResetUserToken(username, "")
-	if err != nil {
-		web.WriteAPIError(w, http.StatusInternalServerError, msg.GenerateTokenFailed, err)
+	_, err := authz.Sessions.ResetUserToken(username, "")
+	if writeError(w, http.StatusInternalServerError, msg.GenerateTokenFailed, err) {
 		return
 	}
 
 	disconnectUserWS(username)
-	authz.DefaultRuntime.Cookies.ClearAuthCookie(w, r)
-	authz.DefaultRuntime.Cookies.ClearCSRFCookie(w, r)
+	authz.Cookies.ClearAuthCookie(w, r)
+	authz.Cookies.ClearCSRFCookie(w, r)
 
-	web.MarkRequestUser(w, username)
 	web.WriteOK(w, map[string]bool{"ok": true})
 }

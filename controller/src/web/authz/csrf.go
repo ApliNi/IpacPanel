@@ -29,15 +29,15 @@ func NewCSRFValidator(cookieManager *CookieManager) *CSRFValidator {
 
 func (v *CSRFValidator) RequireFromRequest(w http.ResponseWriter, r *http.Request) error {
 	if r == nil {
-		return newError(ErrorCodeCSRFInvalid, msg.CSRFValidationFailed, nil)
+		return ErrCSRFInvalid
 	}
 	switch r.Method {
 	case http.MethodGet, http.MethodHead, http.MethodOptions:
-		_, err := v.cookieManager().EnsureCSRFCookie(w, r)
+		_, err := v.CookieManager.EnsureCSRFCookie(w, r)
 		return err
 	}
 	if !v.ValidateHeaderAndCookie(r) {
-		return newError(ErrorCodeCSRFInvalid, msg.CSRFValidationFailed, nil)
+		return ErrCSRFInvalid
 	}
 	return nil
 }
@@ -46,8 +46,8 @@ func (v *CSRFValidator) ValidateHeaderAndCookie(r *http.Request) bool {
 	if r == nil {
 		return false
 	}
-	cookieToken := v.cookieManager().CSRFToken(r)
-	headerToken := strings.TrimSpace(r.Header.Get(v.headerName()))
+	cookieToken := v.CookieManager.CSRFToken(r)
+	headerToken := strings.TrimSpace(r.Header.Get(v.HeaderName))
 	return cookieToken != "" && headerToken != "" && cookieToken == headerToken
 }
 
@@ -113,20 +113,6 @@ func isRawBase64URLToken(token string) bool {
 }
 
 func (v *CSRFValidator) ValidateWebSocketTokenExact(r *http.Request, token string) bool {
-	cookieToken := v.cookieManager().CSRFToken(r)
+	cookieToken := v.CookieManager.CSRFToken(r)
 	return cookieToken != "" && token != "" && cookieToken == token
-}
-
-func (v *CSRFValidator) cookieManager() *CookieManager {
-	if v.CookieManager == nil {
-		return NewCookieManager(NewOriginResolver())
-	}
-	return v.CookieManager
-}
-
-func (v *CSRFValidator) headerName() string {
-	if strings.TrimSpace(v.HeaderName) == "" {
-		return DefaultCSRFHeaderName
-	}
-	return strings.TrimSpace(v.HeaderName)
 }

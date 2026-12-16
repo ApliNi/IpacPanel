@@ -1,6 +1,10 @@
 package instancefs
 
-import "testing"
+import (
+	"testing"
+
+	cfg "IpacPanel/controller/src/config"
+)
 
 func TestIsWindowsReservedDeviceName(t *testing.T) {
 	reserved := []string{
@@ -10,7 +14,7 @@ func TestIsWindowsReservedDeviceName(t *testing.T) {
 		"con.txt", "CONIN$.log", "aux.tar.gz",
 	}
 	for _, name := range reserved {
-		if !IsWindowsReservedDeviceName(name) {
+		if !cfg.IsWindowsReservedDeviceName(name) {
 			t.Errorf("expected %q to be recognized as reserved Windows device name", name)
 		}
 	}
@@ -19,7 +23,7 @@ func TestIsWindowsReservedDeviceName(t *testing.T) {
 		"connect", "content.txt", "printer", "clockwork", "com", "lpt",
 	}
 	for _, name := range notReserved {
-		if IsWindowsReservedDeviceName(name) {
+		if cfg.IsWindowsReservedDeviceName(name) {
 			t.Errorf("expected %q NOT to be recognized as reserved Windows device name", name)
 		}
 	}

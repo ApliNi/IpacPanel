@@ -1,10 +1,4 @@
-import {
-	getCSRFToken,
-	dispatchUnauthorized,
-	buildXhrUploadErrorMessage,
-	getXhrJsonResponseData,
-	postJsonData,
-} from './core.js';
+import { postJsonData, xhrUploadChunk } from './core.js';
 
 export const initControllerUpdateUpload = async (payload) => {
 	const { replaceMode, ...initPayload } = payload || {};
@@ -22,74 +16,9 @@ export const abortControllerUpdateUpload = async (uploadId) => {
 	return await postJsonData('/api/controller/update/upload/abort', { upload_id: uploadId });
 };
 
-export const uploadControllerUpdateChunk = (uploadId, index, chunk, onProgress, options = {}) => new Promise((resolve, reject) => {
-	const xhr = new XMLHttpRequest();
-	const signal = options && options.signal ? options.signal : null;
-	let cleaned = false;
-	const cleanup = () => {
-		if (cleaned) {
-			return;
-		}
-		cleaned = true;
-		if (signal) {
-			signal.removeEventListener('abort', onAbort);
-		}
-	};
-	const onAbort = () => {
-		try {
-			xhr.abort();
-		} catch (e) {
-			// ignore
-		}
-	};
-	if (signal) {
-		if (signal.aborted) {
-			const err = new Error('aborted');
-			err.name = 'AbortError';
-			reject(err);
-			return;
-		}
-		signal.addEventListener('abort', onAbort, { once: true });
-	}
-	xhr.open('POST', '/api/controller/update/upload/chunk');
-	const csrfToken = getCSRFToken();
-	if (csrfToken) {
-		xhr.setRequestHeader('X-CSRF-Token', csrfToken);
-	}
-	xhr.setRequestHeader('X-Ipac-Upload-Id', String(uploadId || ''));
-	xhr.setRequestHeader('X-Ipac-Chunk-Index', String(index));
-	xhr.responseType = 'json';
-	xhr.upload.onprogress = (event) => {
-		if (event.lengthComputable && typeof onProgress === 'function') {
-			onProgress(event.loaded, event.total);
-		}
-	};
-	xhr.onload = async () => {
-		cleanup();
-		if (xhr.status === 401) {
-			dispatchUnauthorized();
-			const err = new Error('未授权');
-			err.name = 'UnauthorizedError';
-			reject(err);
-			return;
-		}
-		if (xhr.status >= 200 && xhr.status < 300) {
-			const responseData = getXhrJsonResponseData(xhr);
-			resolve(responseData || xhr.response || { ok: true });
-			return;
-		}
-		const message = await buildXhrUploadErrorMessage(xhr);
-		reject(new Error(message));
-	};
-	xhr.onerror = () => {
-		cleanup();
-		reject(new Error('Network Error'));
-	};
-	xhr.onabort = () => {
-		cleanup();
-		const err = new Error('aborted');
-		err.name = 'AbortError';
-		reject(err);
-	};
-	xhr.send(chunk);
-});
+export const uploadControllerUpdateChunk = (uploadId, index, chunk, onProgress, options = {}) => {
+	return xhrUploadChunk('/api/controller/update/upload/chunk', chunk, {
+		'X-Ipac-Upload-Id': String(uploadId || ''),
+		'X-Ipac-Chunk-Index': String(index),
+	}, onProgress, options);
+};

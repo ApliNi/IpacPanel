@@ -148,9 +148,9 @@ instances:
   - name: inst1
     path: ./instances/inst1
 `)
-	var cfg Config
-	if err := yaml.Unmarshal(yamlData, &cfg); err != nil {
-		t.Fatalf("yaml.Unmarshal failed: %v", err)
+	cfg, _, err := unmarshalPersistedConfig(yamlData)
+	if err != nil {
+		t.Fatalf("unmarshalPersistedConfig failed: %v", err)
 	}
 	if len(cfg.Auth) != 0 {
 		t.Errorf("expected Auth to remain empty when nested in config.yml, got %d items", len(cfg.Auth))
@@ -291,7 +291,7 @@ func TestInstanceConfigNotes(t *testing.T) {
 		Command: "run.sh",
 		Notes:   "line1\r\nline2\r\n",
 	}
-	NormalizeInstanceRequest(&ins)
+	ApplyInstanceDefaults(&ins)
 	if ins.Notes != "line1\nline2" {
 		t.Errorf("expected normalized notes %q, got %q", "line1\nline2", ins.Notes)
 	}

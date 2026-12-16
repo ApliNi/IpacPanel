@@ -12,11 +12,7 @@ import (
 )
 
 func HandleApiUserGet(w http.ResponseWriter, r *http.Request) {
-	authedUser, ok := authz.DefaultRuntime.CurrentAuthUser(r)
-	if !ok {
-		web.WriteUnauthorized(w)
-		return
-	}
+	authedUser := web.MustUser(r)
 
 	username := authedUser.User
 
@@ -61,21 +57,17 @@ func findAuthUserIndex(users []cfg.AuthUser, username string) int {
 }
 
 func HandleApiUserUpdate(w http.ResponseWriter, r *http.Request) {
-	authedUser, ok := authz.DefaultRuntime.CurrentAuthUser(r)
-	if !ok {
-		web.WriteUnauthorized(w)
-		return
-	}
+	authedUser := web.MustUser(r)
 
 	var req userUpdateRequest
-	if !web.DecodeJSONBody(w, r, &req) {
+	if !web.DecodeJSONBody(w, r, &req, 0) {
 		return
 	}
 
 	newNameRaw := strings.TrimSpace(req.Name)
 	newPass := strings.TrimSpace(req.Pass)
 	if err := cfg.ValidateUserPassword(newPass); err != nil {
-		writeUserPasswordValidationError(w, err)
+		web.WriteAPIError(w, http.StatusBadRequest, err.Error(), err)
 		return
 	}
 	if newNameRaw == "" && newPass == "" {
@@ -91,7 +83,7 @@ func HandleApiUserUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := cfg.ValidateUserName(newName); err != nil {
-			writeUserNameValidationError(w, err)
+			web.WriteAPIError(w, http.StatusBadRequest, err.Error(), err)
 			return
 		}
 	}
@@ -99,8 +91,7 @@ func HandleApiUserUpdate(w http.ResponseWriter, r *http.Request) {
 	newPassHash := ""
 	if newPass != "" {
 		stored, err := cfg.HashPassword(newPass)
-		if err != nil {
-			web.WriteAPIError(w, http.StatusInternalServerError, msg.PasswordHashFailed, err)
+		if writeError(w, http.StatusInternalServerError, msg.PasswordHashFailed, err) {
 			return
 		}
 		newPassHash = stored
@@ -144,35 +135,25 @@ func HandleApiUserUpdate(w http.ResponseWriter, r *http.Request) {
 	cfg.ManagerMu.Unlock()
 	if changed {
 		plan := cfg.MutationPlan{NextCfg: savedCfg}
-		plan.Publish = func() {
-			cfg.ManagerMu.Lock()
-			cfg.CurrentConfig = savedCfg
-			cfg.ManagerMu.Unlock()
-		}
+		plan.Publish = cfg.PublishCurrentConfig(savedCfg)
 		plan.AddPostCommit(msg.SyncAuthSessionState, func() error {
 			if passwordChanged {
-				authz.DefaultRuntime.Sessions.RemoveUserToken(oldName)
+				authz.Sessions.RemoveUserToken(oldName)
 				if newName != "" && newName != oldName {
-					authz.DefaultRuntime.Sessions.RemoveUserToken(newName)
+					authz.Sessions.RemoveUserToken(newName)
 				}
-				authz.DefaultRuntime.Cookies.ClearAuthCookie(w, r)
-				authz.DefaultRuntime.Cookies.ClearCSRFCookie(w, r)
+				authz.Cookies.ClearAuthCookie(w, r)
+				authz.Cookies.ClearCSRFCookie(w, r)
 				disconnectUserWS(oldName)
 				if newName != "" && newName != oldName {
 					disconnectUserWS(newName)
 				}
 			} else if newName != "" && newName != oldName {
-				authz.DefaultRuntime.Sessions.RenameUserTokenOwner(oldName, newName)
+				authz.Sessions.RenameUserTokenOwner(oldName, newName)
 			}
 			return nil
 		})
-		if err := cfg.CommitMutationPlan(plan); err != nil {
-			web.WriteAPIError(w, http.StatusInternalServerError, msg.SaveConfigFailed, err)
-			return
-		}
-		result := cfg.RunMutationPostCommit(plan)
-		if !result.RuntimeSynced {
-			writeMutationRuntimeSyncError(w, http.StatusInternalServerError, msg.ConfigSavedRuntimeSyncFailed, result)
+		if !commitAndReport(w, plan) {
 			return
 		}
 	}

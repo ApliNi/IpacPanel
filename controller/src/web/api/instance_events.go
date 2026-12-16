@@ -6,7 +6,6 @@ import (
 
 	cfg "IpacPanel/controller/src/config"
 	"IpacPanel/controller/src/logbuf"
-	"IpacPanel/controller/src/msg"
 	process "IpacPanel/controller/src/process"
 
 	"net/http"
@@ -15,29 +14,17 @@ import (
 
 type instanceEventsRequest struct{}
 
-const sseKeepaliveInterval = 15 * time.Second
-
 func HandleApiInstanceEvents(w http.ResponseWriter, r *http.Request) {
-	authedUser, ok := authz.DefaultRuntime.CurrentAuthUser(r)
-	if !ok {
-		web.WriteUnauthorized(w)
-		return
-	}
+	authedUser := web.MustUser(r)
 	var req instanceEventsRequest
-	if !web.DecodeJSONBody(w, r, &req) {
+	if !web.DecodeJSONBody(w, r, &req, 0) {
 		return
 	}
-	release, ok := web.AcquireSSESlot(r)
+	sse, release, ok := web.BeginSSELimited(w, r)
 	if !ok {
-		web.WriteAPIError(w, http.StatusTooManyRequests, msg.TooManyStreams, nil)
 		return
 	}
 	defer release()
-	sse, ok := web.BeginSSE(w)
-	if !ok {
-		return
-	}
-	web.LogWebAccess(w, r, http.StatusOK)
 	subscriber := subscribeInstanceListUpdates()
 	defer unsubscribeInstanceListUpdates(subscriber)
 	lastVersion := int64(0)
@@ -157,7 +144,7 @@ func logbufVisibleFilter(authedUser *cfg.AuthUser) logbuf.Filter {
 	filter := logbuf.Filter{VisibleInstances: map[string]bool{}}
 	for _, ip := range process.List() {
 		ins := ip.InstanceSnapshot()
-		if authz.DefaultRuntime.CanAccessInstance(authedUser, ins.Name) {
+		if authz.CanAccessInstance(authedUser, ins.Name) {
 			filter.VisibleInstances[ins.Name] = true
 		}
 	}

@@ -2,14 +2,13 @@ package main
 
 import (
 	"IpacPanel/daemon/version"
+	"IpacPanel/internal/appdir"
 	"flag"
 	"fmt"
 	"log"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"runtime"
-	"strings"
 	"sync/atomic"
 	"syscall"
 )
@@ -32,62 +31,6 @@ func PrintVersion() {
 	fmt.Printf("version:\n  role: daemon\n  version: %s\n  daemon_protocol: %d\n", version.Version, version.DaemonProtocol)
 }
 
-func detectAppBaseDir() string {
-	wd, err := os.Getwd()
-	if err == nil {
-		wd = strings.TrimSpace(wd)
-		if wd != "" {
-			wd = filepath.Clean(wd)
-			if looksLikeAppBaseDir(wd) {
-				return wd
-			}
-		}
-	}
-
-	exePath, err := os.Executable()
-	if err == nil {
-		if resolved, resolveErr := filepath.EvalSymlinks(exePath); resolveErr == nil {
-			exePath = resolved
-		}
-		dir := strings.TrimSpace(filepath.Dir(exePath))
-		if dir != "" {
-			dir = filepath.Clean(dir)
-			if looksLikeAppBaseDir(dir) {
-				return dir
-			}
-			return dir
-		}
-	}
-	if wd != "" {
-		return filepath.Clean(wd)
-	}
-	return "."
-}
-
-func looksLikeAppBaseDir(dir string) bool {
-	dir = strings.TrimSpace(dir)
-	if dir == "" {
-		return false
-	}
-	dir = filepath.Clean(dir)
-	if pathExists(filepath.Join(dir, "data")) {
-		return true
-	}
-	if pathExists(filepath.Join(dir, "go.mod")) && pathExists(filepath.Join(dir, "controller", "src")) {
-		return true
-	}
-	return false
-}
-
-func pathExists(path string) bool {
-	path = strings.TrimSpace(path)
-	if path == "" {
-		return false
-	}
-	_, err := os.Stat(path)
-	return err == nil
-}
-
 func main() {
 	versionFlag := flag.Bool("version", false, "print version and exit")
 	debugFlag := flag.Bool("debug", false, "print daemon-controller stdio IPC frames to daemon logs")
@@ -99,7 +42,7 @@ func main() {
 		return
 	}
 
-	appBaseDir = detectAppBaseDir()
+	appBaseDir = appdir.Detect()
 	initProcessLogger("D")
 
 	log.Printf("IpacPanel Daemon v%s [protocol=%d]", version.Version, version.DaemonProtocol)

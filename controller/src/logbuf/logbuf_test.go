@@ -190,7 +190,7 @@ func TestNormalizeLevelSetAndFilter(t *testing.T) {
 func TestVisibleInstancesAndInstanceFilter(t *testing.T) {
 	resetBuffersForTest()
 
-	_ = Emit(LevelError, "panel-err-1")
+	_ = EmitInstance(LevelError, "", "panel-err-1")
 	_ = EmitInstance(LevelError, "srv-allowed", "srv-err-1")
 	_ = EmitInstance(LevelError, "srv-denied", "srv-err-2")
 	_ = EmitInstance(LevelInfo, "srv-allowed", "srv-info-1")
@@ -231,22 +231,22 @@ func TestVisibleInstancesAndInstanceFilter(t *testing.T) {
 func TestClearAndMonotonicSequence(t *testing.T) {
 	resetBuffersForTest()
 
-	_ = Emit(LevelError, "err-1")
-	_ = Emit(LevelInfo, "info-1")
-	if Len() != 2 {
-		t.Fatalf("expected Len 2, got %d", Len())
+	_ = EmitInstance(LevelError, "", "err-1")
+	_ = EmitInstance(LevelInfo, "", "info-1")
+	if count := Count(Filter{}); count != 2 {
+		t.Fatalf("expected 2 entries, got %d", count)
 	}
 
 	cleared := Clear()
 	if cleared != 2 {
 		t.Fatalf("expected 2 cleared, got %d", cleared)
 	}
-	if Len() != 0 {
-		t.Fatalf("expected Len 0 after Clear, got %d", Len())
+	if count := Count(Filter{}); count != 0 {
+		t.Fatalf("expected 0 entries after Clear, got %d", count)
 	}
 
 	// 清空后再次写入, seq 必须单调递增, 不能从 0 重置.
-	_ = Emit(LevelError, "err-2")
+	_ = EmitInstance(LevelError, "", "err-2")
 	entries, _, _ := Snapshot(0, 10, Filter{})
 	if len(entries) != 1 {
 		t.Fatalf("expected 1 entry, got %d", len(entries))
@@ -260,16 +260,16 @@ func TestMessageTruncationAndEmptySkip(t *testing.T) {
 	resetBuffersForTest()
 
 	// 1. 空消息应跳过写入.
-	if err := Emit(LevelError, ""); err != nil {
+	if err := EmitInstance(LevelError, "", ""); err != nil {
 		t.Fatalf("Emit empty failed: %v", err)
 	}
-	if Len() != 0 {
-		t.Fatalf("expected empty message to be skipped, len=%d", Len())
+	if count := Count(Filter{}); count != 0 {
+		t.Fatalf("expected empty message to be skipped, count=%d", count)
 	}
 
 	// 2. 超长消息截断至 MaxMessageBytes.
 	longMsg := strings.Repeat("a", MaxMessageBytes+500)
-	if err := Emit(LevelError, longMsg); err != nil {
+	if err := EmitInstance(LevelError, "", longMsg); err != nil {
 		t.Fatalf("Emit long message failed: %v", err)
 	}
 	entries, _, _ := Snapshot(0, 10, Filter{})
@@ -337,5 +337,20 @@ func TestConcurrentEmitsAndQueries(t *testing.T) {
 	expectedErrors := goroutines * perGoroutine
 	if count := ErrorCount(Filter{}); count != expectedErrors {
 		t.Fatalf("expected %d errors, got %d", expectedErrors, count)
+	}
+}
+
+func TestSnapshotLimitBounds(t *testing.T) {
+	for _, limit := range []int{0, limitMax + 1, -1} {
+		if _, _, err := Snapshot(0, limit, Filter{}); err == nil {
+			t.Fatalf("expected error for limit %d", limit)
+		}
+	}
+	if _, _, err := Snapshot(0, limitMin, Filter{}); err != nil {
+		t.Fatalf("expected limit %d to be accepted: %v", limitMin, err)
+	}
+	_, _, err := Snapshot(0, 0, Filter{})
+	if want := "运行日志拉取数量必须在 1-4000 范围内"; err == nil || err.Error() != want {
+		t.Fatalf("unexpected limit error: %v", err)
 	}
 }

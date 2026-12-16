@@ -3,14 +3,12 @@ package config
 import (
 	"strings"
 	"testing"
-
-	"gopkg.in/yaml.v3"
 )
 
 func unmarshalPowConfigYAML(t *testing.T, data string) PowConfig {
 	t.Helper()
-	var cfg Config
-	if err := yaml.Unmarshal([]byte(data), &cfg); err != nil {
+	cfg, _, err := unmarshalPersistedConfig([]byte(data))
+	if err != nil {
 		t.Fatalf("解析 YAML 失败: %v", err)
 	}
 	return cfg.Pow

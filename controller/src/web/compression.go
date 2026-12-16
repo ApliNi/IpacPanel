@@ -62,11 +62,6 @@ type compressionResponseWriter struct {
 }
 
 func WithResponseCompression(next http.Handler) http.Handler {
-	if next == nil {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			http.NotFound(w, r)
-		})
-	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		cw := &compressionResponseWriter{
 			ResponseWriter: w,

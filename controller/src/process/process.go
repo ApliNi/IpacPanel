@@ -28,42 +28,30 @@ const (
 )
 
 type InstanceProcess struct {
-	Ins                          cfg.Instance
-	State                        processState
-	Deleting                     bool
-	Starting                     bool
-	Updating                     bool
-	Running                      bool
-	Restarting                   bool
-	RestartCancel                chan struct{}
-	StopCancel                   chan struct{}
-	StartCancel                  chan struct{}
-	Cols                         uint16
-	Rows                         uint16
-	StartTime                    time.Time
-	RestartCount                 int
-	ActiveTerminalMode           int
-	Mu                           sync.RWMutex
-	outputMu                     sync.Mutex
-	Clients                      map[*WSClient]bool
-	History                      TerminalHistory
-	ProxySeq                     uint64
-	StopSeq                      uint64
-	StartSeq                     uint64
-	PTYAlternateScreenActive     bool
-	PTYAlternateScreenPending    []byte
-	InputMu                      sync.Mutex
-	overrideCommand              string
-}
-
-type InstanceStatus struct {
-	cfg.Instance
-	Running        bool   `json:"running"`
-	Updating       bool   `json:"updating"`
-	Restarting     bool   `json:"restarting"`
-	StartTime      string `json:"start_time,omitempty"`
-	RestartCount   int    `json:"restart_count"`
-	ActiveTerminal int    `json:"active_terminal"`
+	Ins                       cfg.Instance
+	State                     processState
+	Deleting                  bool
+	Starting                  bool
+	Updating                  bool
+	Running                   bool
+	Restarting                bool
+	RestartCancel             chan struct{}
+	StopCancel                chan struct{}
+	StartCancel               chan struct{}
+	Cols                      uint16
+	Rows                      uint16
+	StartTime                 time.Time
+	RestartCount              int
+	ActiveTerminalMode        int
+	Mu                        sync.RWMutex
+	outputMu                  sync.Mutex
+	Clients                   map[*WSClient]bool
+	History                   TerminalHistory
+	StartSeq                  uint64
+	PTYAlternateScreenActive  bool
+	PTYAlternateScreenPending []byte
+	InputMu                   sync.Mutex
+	overrideCommand           string
 }
 
 // InstanceStatusProjection 是实例轻量只读状态投影, 不深拷贝 Task 或指针字段.
@@ -80,7 +68,12 @@ type InstanceStatusProjection struct {
 	RestartCount   int    `json:"restart_count"`
 }
 
-func (sp *InstanceProcess) StatusProjectionLocked() InstanceStatusProjection {
+func (sp *InstanceProcess) StatusProjection() InstanceStatusProjection {
+	if sp == nil {
+		return InstanceStatusProjection{}
+	}
+	sp.Mu.RLock()
+	defer sp.Mu.RUnlock()
 	startTime := ""
 	if !sp.StartTime.IsZero() {
 		startTime = sp.StartTime.Format(cfg.DisplayTimeLayout)
@@ -96,31 +89,6 @@ func (sp *InstanceProcess) StatusProjectionLocked() InstanceStatusProjection {
 		Restarting:     sp.Restarting,
 		StartTime:      startTime,
 		RestartCount:   sp.RestartCount,
-	}
-}
-
-func (sp *InstanceProcess) StatusProjection() InstanceStatusProjection {
-	if sp == nil {
-		return InstanceStatusProjection{}
-	}
-	sp.Mu.RLock()
-	defer sp.Mu.RUnlock()
-	return sp.StatusProjectionLocked()
-}
-
-func (sp *InstanceProcess) StatusSnapshotLocked() InstanceStatus {
-	startTime := ""
-	if !sp.StartTime.IsZero() {
-		startTime = sp.StartTime.Format(cfg.DisplayTimeLayout)
-	}
-	return InstanceStatus{
-		Instance:       sp.InstanceSnapshotLocked(),
-		Running:        sp.Running,
-		Updating:       sp.Updating,
-		Restarting:     sp.Restarting,
-		StartTime:      startTime,
-		RestartCount:   sp.RestartCount,
-		ActiveTerminal: sp.activeTerminalLocked(),
 	}
 }
 
@@ -142,15 +110,6 @@ func (sp *InstanceProcess) ActiveTerminalModeSnapshot() int {
 	sp.Mu.RLock()
 	defer sp.Mu.RUnlock()
 	return sp.activeTerminalLocked()
-}
-
-func (sp *InstanceProcess) StatusSnapshot() InstanceStatus {
-	if sp == nil {
-		return InstanceStatus{}
-	}
-	sp.Mu.RLock()
-	defer sp.Mu.RUnlock()
-	return sp.StatusSnapshotLocked()
 }
 
 func (sp *InstanceProcess) InstanceSnapshotLocked() cfg.Instance {
@@ -190,7 +149,6 @@ func (sp *InstanceProcess) IsActive() bool {
 	defer sp.Mu.RUnlock()
 	return sp.Running || sp.Restarting || sp.Starting
 }
-
 
 type restartRequestMode uint8
 
@@ -264,16 +222,67 @@ func (sp *InstanceProcess) enterStoppedStateLocked() {
 	sp.setStateLocked(processStateStopped)
 }
 
-func (sp *InstanceProcess) enterRunningStateLocked() {
-	sp.setStateLocked(processStateRunning)
+type instanceStopTarget struct {
+	name        string
+	stopCommand string
+	noTerminal  bool
 }
 
-func (sp *InstanceProcess) enterStoppingStateLocked() {
-	sp.setStateLocked(processStateStopping)
+// beginStopTransitionLocked 进入停止类状态并通知状态变化, 返回下发停止意图所需的信息.
+func (sp *InstanceProcess) beginStopTransitionLocked(state processState) instanceStopTarget {
+	target := instanceStopTarget{
+		name:        sp.InstanceSnapshotLocked().Name,
+		stopCommand: sp.InstanceSnapshotLocked().StopCommand,
+		noTerminal:  cfg.IsNoTerminal(sp.activeTerminalLocked()),
+	}
+	sp.beginStopLocked(state)
+	NotifyInstanceStatusChanged(target.name)
+	return target
 }
 
-func (sp *InstanceProcess) enterRestartWaitingLocked() {
-	sp.setStateLocked(processStateRestartWaiting)
+// forwardStop 标记手动停止运行时码, 并下发停止命令或强杀请求.
+func (sp *InstanceProcess) forwardStop(target instanceStopTarget, force bool) {
+	if err := markDaemonInstanceRuntimeCode(target.name, manualStopRuntimeCode(force)); err != nil {
+		log.Printf(msg.MarkInstanceStopIntentFailedLogFmt, target.name, err)
+	}
+	if force {
+		_ = stopDaemonInstance(target.name, true)
+		return
+	}
+	sendDaemonStopRequest(target.name, target.stopCommand, target.noTerminal, ipc.RuntimeCodeManualStop, msg.MarkInstanceManualStopIntentFailedLogFmt, msg.WriteInstanceStopCommandFailedLogFmt)
+}
+
+// forwardRestartStop 下发重启停止意图. alreadyStopping 表示停止已在执行, 此时只标记意图, 不重复下发停止命令.
+func (sp *InstanceProcess) forwardRestartStop(target instanceStopTarget, useKillStop bool, alreadyStopping bool) {
+	if !alreadyStopping {
+		if useKillStop {
+			_ = stopDaemonInstanceWithCode(target.name, true, ipc.RuntimeCodeRestarting)
+			return
+		}
+		sendDaemonStopRequest(target.name, target.stopCommand, target.noTerminal, ipc.RuntimeCodeRestarting, msg.MarkInstanceRestartingIntentFailedLogFmt, msg.WriteInstanceRestartStopCommandFailedLogFmt)
+		return
+	}
+	if err := markDaemonInstanceRuntimeCode(target.name, ipc.RuntimeCodeRestarting); err != nil {
+		log.Printf(msg.MarkInstanceRestartingIntentFailedLogFmt, target.name, err)
+	}
+	if useKillStop {
+		_ = stopDaemonInstance(target.name, true)
+	}
+}
+
+// waitTimerOrCancel 等待定时器到期, cancel 关闭时返回 false.
+func waitTimerOrCancel(delay time.Duration, cancel <-chan struct{}) bool {
+	if delay <= 0 {
+		return true
+	}
+	timer := time.NewTimer(delay)
+	select {
+	case <-timer.C:
+		return true
+	case <-cancel:
+		timer.Stop()
+		return false
+	}
 }
 
 func (sp *InstanceProcess) cancelRestartLocked() {
@@ -291,7 +300,6 @@ func (sp *InstanceProcess) cancelStopLocked() {
 	}
 	close(sp.StopCancel)
 	sp.StopCancel = nil
-	sp.StopSeq++
 }
 
 func (sp *InstanceProcess) cancelStartLocked() {
@@ -320,23 +328,20 @@ func (sp *InstanceProcess) beginStopLocked(state processState) {
 func (sp *InstanceProcess) setProcessExitedLocked() {
 	sp.cancelStopLocked()
 	sp.cancelStartLocked()
-	sp.ProxySeq = 0
 	sp.resetPTYAlternateScreenStateLocked()
 	sp.enterStoppedStateLocked()
 	sp.ShrinkTerminalHistoryLocked()
 }
 
-func (sp *InstanceProcess) setProcessStartedLocked(startTime time.Time, restartCount int) uint64 {
+func (sp *InstanceProcess) setProcessStartedLocked(startTime time.Time, restartCount int) {
 	sp.Starting = false
 	sp.Updating = false
 	sp.StartCancel = nil
-	sp.ProxySeq++
 	if !startTime.IsZero() {
 		sp.StartTime = startTime
 	}
 	sp.RestartCount = restartCount
-	sp.enterRunningStateLocked()
-	return sp.ProxySeq
+	sp.setStateLocked(processStateRunning)
 }
 
 func (sp *InstanceProcess) markUpdatingLocked(reserved *startReservation) bool {
@@ -451,15 +456,15 @@ func (sp *InstanceProcess) prepareStart(reserved *startReservation) (*preparedSt
 	return &preparedStart{state: state, startTime: startTime}, nil
 }
 
-func (sp *InstanceProcess) commitPreparedStartLocked(reserved *startReservation, prepared *preparedStart) (uint64, bool) {
+func (sp *InstanceProcess) commitPreparedStartLocked(reserved *startReservation, prepared *preparedStart) bool {
 	if reserved == nil || prepared == nil {
-		return 0, false
+		return false
 	}
 	if !sp.Starting || sp.StartSeq != reserved.startSeq || sp.Deleting {
-		return 0, false
+		return false
 	}
 	if sp.State == processStateStopping || sp.State == processStateStoppingForRestart {
-		return 0, false
+		return false
 	}
 	// StartCount 语义: 未曾启动为 -1, 每次成功启动 +1.
 	// 优先采用守护进程回传的计数; 守护进程不可达时本地递增.
@@ -471,9 +476,52 @@ func (sp *InstanceProcess) commitPreparedStartLocked(reserved *startReservation,
 	}
 	sp.ActiveTerminalMode = cfg.NormalizeTerminalMode(reserved.ins.Terminal)
 	sp.resetPTYAlternateScreenStateLocked()
-	proxySeq := sp.setProcessStartedLocked(prepared.startTime, startCount)
+	sp.setProcessStartedLocked(prepared.startTime, startCount)
 	NotifyInstanceStatusChanged(reserved.ins.Name)
-	return proxySeq, true
+	return true
+}
+
+func (sp *InstanceProcess) failRestartLocked(err error, historyLimit int) {
+	restartMsg := BuildWarningTerminalSystemMessage(fmt.Sprintf(msg.AutoRestartFailedFmt, err.Error()))
+	_ = logbuf.EmitInstance(logbuf.LevelError, sp.InstanceSnapshotLocked().Name, fmt.Sprintf(msg.AutoRestartFailedFmt, err.Error()))
+	sp.enterStoppedStateLocked()
+	sp.appendAndBroadcastLocked(websocket.BinaryMessage, restartMsg, historyLimit)
+	NotifyInstanceStatusChanged(sp.InstanceSnapshotLocked().Name)
+}
+
+func (sp *InstanceProcess) runRestartFlow(cancelCh chan struct{}, historyLimit int, instanceUpdateStagingDir string) {
+	if sp.State != processStateRestartWaiting || sp.RestartCancel != cancelCh {
+		sp.Mu.Unlock()
+		return
+	}
+	sp.RestartCancel = nil
+	reserved, err := sp.reserveStartLocked(historyLimit, instanceUpdateStagingDir)
+	sp.Mu.Unlock()
+	if err != nil {
+		sp.Mu.Lock()
+		sp.failRestartLocked(err, historyLimit)
+		sp.Mu.Unlock()
+		return
+	}
+	if reserved == nil {
+		return
+	}
+	prepared, err := sp.prepareStart(reserved)
+	if err != nil {
+		sp.Mu.Lock()
+		if sp.Starting && sp.StartSeq == reserved.startSeq {
+			sp.cancelStartLocked()
+			sp.failRestartLocked(err, historyLimit)
+		}
+		sp.Mu.Unlock()
+		return
+	}
+	sp.Mu.Lock()
+	committed := sp.commitPreparedStartLocked(reserved, prepared)
+	sp.Mu.Unlock()
+	if !committed {
+		_ = stopDaemonInstance(reserved.instanceName, true)
+	}
 }
 
 func (sp *InstanceProcess) scheduleAutoRestart() {
@@ -491,64 +539,12 @@ func (sp *InstanceProcess) scheduleAutoRestart() {
 	sp.cancelStopLocked()
 	cancelCh := sp.RestartCancel
 	sp.Mu.Unlock()
-	if restartInterval > 0 {
-		timer := time.NewTimer(time.Duration(restartInterval) * time.Millisecond)
-		select {
-		case <-timer.C:
-		case <-cancelCh:
-			if !timer.Stop() {
-				select {
-				case <-timer.C:
-				default:
-				}
-			}
-			return
-		}
+	if !waitTimerOrCancel(time.Duration(restartInterval)*time.Millisecond, cancelCh) {
+		return
 	}
 
 	sp.Mu.Lock()
-	if sp.State != processStateRestartWaiting || sp.RestartCancel != cancelCh {
-		sp.Mu.Unlock()
-		return
-	}
-	sp.RestartCancel = nil
-	reserved, err := sp.reserveStartLocked(historyLimit, instanceUpdateStagingDir)
-	sp.Mu.Unlock()
-	if err != nil {
-		sp.Mu.Lock()
-		restartMsg := BuildWarningTerminalSystemMessage(fmt.Sprintf(msg.AutoRestartFailedFmt, err.Error()))
-		_ = logbuf.EmitInstance(logbuf.LevelError, sp.InstanceSnapshotLocked().Name, fmt.Sprintf(msg.AutoRestartFailedFmt, err.Error()))
-		sp.enterStoppedStateLocked()
-		sp.appendAndBroadcastLocked(websocket.BinaryMessage, restartMsg, historyLimit)
-		NotifyInstanceStatusChanged(sp.InstanceSnapshotLocked().Name)
-		sp.Mu.Unlock()
-		return
-	}
-	if reserved == nil {
-		return
-	}
-	prepared, err := sp.prepareStart(reserved)
-	if err != nil {
-		sp.Mu.Lock()
-		if sp.Starting && sp.StartSeq == reserved.startSeq {
-			sp.cancelStartLocked()
-			restartMsg := BuildWarningTerminalSystemMessage(fmt.Sprintf(msg.AutoRestartFailedFmt, err.Error()))
-			_ = logbuf.EmitInstance(logbuf.LevelError, sp.InstanceSnapshotLocked().Name, fmt.Sprintf(msg.AutoRestartFailedFmt, err.Error()))
-			sp.enterStoppedStateLocked()
-			sp.appendAndBroadcastLocked(websocket.BinaryMessage, restartMsg, historyLimit)
-			NotifyInstanceStatusChanged(sp.InstanceSnapshotLocked().Name)
-		}
-		sp.Mu.Unlock()
-		return
-	}
-	sp.Mu.Lock()
-	proxySeq, committed := sp.commitPreparedStartLocked(reserved, prepared)
-	sp.Mu.Unlock()
-	if !committed {
-		_ = stopDaemonInstance(reserved.instanceName, true)
-		return
-	}
-	_ = proxySeq
+	sp.runRestartFlow(cancelCh, historyLimit, instanceUpdateStagingDir)
 }
 
 func (sp *InstanceProcess) handleDaemonProcessExit(state *ipc.InstanceRuntimeState) bool {
@@ -572,7 +568,7 @@ func (sp *InstanceProcess) handleDaemonProcessExit(state *ipc.InstanceRuntimeSta
 	}
 	shouldAutoRestart := prevState == processStateStoppingForRestart || runtimeCode == ipc.RuntimeCodeRestarting || (ins.AutoRestart && runtimeCode == ipc.RuntimeCodeUnexpectedExit)
 	if shouldAutoRestart {
-		sp.enterRestartWaitingLocked()
+		sp.setStateLocked(processStateRestartWaiting)
 		sp.AppendAndBroadcastNormalSystemMessageLocked(msg.ProcessExitedWaitingRestart, limit)
 	} else {
 		sp.AppendAndBroadcastNormalSystemMessageLocked(msg.ProcessExited, limit)
@@ -607,73 +603,21 @@ func (sp *InstanceProcess) ScheduleRecoveredAutoRestart(state ipc.InstanceRuntim
 	}
 	sp.cancelRestartLocked()
 	sp.cancelStopLocked()
-	sp.enterRestartWaitingLocked()
+	sp.setStateLocked(processStateRestartWaiting)
 	sp.RestartCancel = make(chan struct{})
 	cancelCh := sp.RestartCancel
 	NotifyInstanceStatusChanged(ins.Name)
 	sp.Mu.Unlock()
 
 	go func() {
-		if delay > 0 {
-			timer := time.NewTimer(delay)
-			select {
-			case <-timer.C:
-			case <-cancelCh:
-				if !timer.Stop() {
-					select {
-					case <-timer.C:
-					default:
-					}
-				}
-				return
-			}
+		if !waitTimerOrCancel(delay, cancelCh) {
+			return
 		}
 
 		sp.Mu.Lock()
-		if sp.State != processStateRestartWaiting || sp.RestartCancel != cancelCh {
-			sp.Mu.Unlock()
-			return
-		}
-		sp.RestartCancel = nil
 		historyLimit := cfg.GetHistoryLimit() * 1024
 		instanceUpdateStagingDir := cfg.GetInstanceUpdateStagingDir()
-		reserved, err := sp.reserveStartLocked(historyLimit, instanceUpdateStagingDir)
-		sp.Mu.Unlock()
-		if err != nil {
-			sp.Mu.Lock()
-			restartMsg := BuildWarningTerminalSystemMessage(fmt.Sprintf(msg.AutoRestartFailedFmt, err.Error()))
-			_ = logbuf.EmitInstance(logbuf.LevelError, sp.InstanceSnapshotLocked().Name, fmt.Sprintf(msg.AutoRestartFailedFmt, err.Error()))
-			sp.enterStoppedStateLocked()
-			sp.appendAndBroadcastLocked(websocket.BinaryMessage, restartMsg, historyLimit)
-			NotifyInstanceStatusChanged(sp.InstanceSnapshotLocked().Name)
-			sp.Mu.Unlock()
-			return
-		}
-		if reserved == nil {
-			return
-		}
-		prepared, err := sp.prepareStart(reserved)
-		if err != nil {
-			sp.Mu.Lock()
-			if sp.Starting && sp.StartSeq == reserved.startSeq {
-				sp.cancelStartLocked()
-				restartMsg := BuildWarningTerminalSystemMessage(fmt.Sprintf(msg.AutoRestartFailedFmt, err.Error()))
-				_ = logbuf.EmitInstance(logbuf.LevelError, sp.InstanceSnapshotLocked().Name, fmt.Sprintf(msg.AutoRestartFailedFmt, err.Error()))
-				sp.enterStoppedStateLocked()
-				sp.appendAndBroadcastLocked(websocket.BinaryMessage, restartMsg, historyLimit)
-				NotifyInstanceStatusChanged(sp.InstanceSnapshotLocked().Name)
-			}
-			sp.Mu.Unlock()
-			return
-		}
-		sp.Mu.Lock()
-		proxySeq, committed := sp.commitPreparedStartLocked(reserved, prepared)
-		sp.Mu.Unlock()
-		if !committed {
-			_ = stopDaemonInstance(reserved.instanceName, true)
-			return
-		}
-		_ = proxySeq
+		sp.runRestartFlow(cancelCh, historyLimit, instanceUpdateStagingDir)
 	}()
 }
 
@@ -701,13 +645,7 @@ func sendDaemonStopRequest(instanceName string, stopCommand string, noTerminal b
 	_ = stopDaemonInstanceWithCode(instanceName, false, runtimeCode)
 }
 
-func (sp *InstanceProcess) requestRestart(mode restartRequestMode) RestartRequestResult {
-	return sp.requestRestartWithKillStopAndCommand(mode, false, "")
-}
-
 func (sp *InstanceProcess) requestRestartWithKillStopAndCommand(mode restartRequestMode, useKillStop bool, command string) RestartRequestResult {
-	shouldSchedule := false
-
 	sp.Mu.Lock()
 	if sp.Deleting {
 		sp.Mu.Unlock()
@@ -723,31 +661,16 @@ func (sp *InstanceProcess) requestRestartWithKillStopAndCommand(mode restartRequ
 	}
 	if sp.State == processStateStopping {
 		sp.overrideCommand = strings.TrimSpace(command)
-		instanceName := sp.InstanceSnapshotLocked().Name
-		sp.beginStopLocked(processStateStoppingForRestart)
-		NotifyInstanceStatusChanged(instanceName)
+		target := sp.beginStopTransitionLocked(processStateStoppingForRestart)
 		sp.Mu.Unlock()
-		if err := markDaemonInstanceRuntimeCode(instanceName, ipc.RuntimeCodeRestarting); err != nil {
-			log.Printf(msg.MarkInstanceRestartingIntentFailedLogFmt, instanceName, err)
-		}
-		if useKillStop {
-			_ = stopDaemonInstance(instanceName, true)
-		}
+		sp.forwardRestartStop(target, useKillStop, true)
 		return RestartRequestAccepted
 	}
 	if sp.Running {
 		sp.overrideCommand = strings.TrimSpace(command)
-		instanceName := sp.InstanceSnapshotLocked().Name
-		sp.beginStopLocked(processStateStoppingForRestart)
-		stopCommand := sp.InstanceSnapshotLocked().StopCommand
-		noTerminal := cfg.IsNoTerminal(sp.activeTerminalLocked())
-		NotifyInstanceStatusChanged(instanceName)
+		target := sp.beginStopTransitionLocked(processStateStoppingForRestart)
 		sp.Mu.Unlock()
-		if useKillStop {
-			_ = stopDaemonInstanceWithCode(instanceName, true, ipc.RuntimeCodeRestarting)
-		} else {
-			sendDaemonStopRequest(instanceName, stopCommand, noTerminal, ipc.RuntimeCodeRestarting, msg.MarkInstanceRestartingIntentFailedLogFmt, msg.WriteInstanceRestartStopCommandFailedLogFmt)
-		}
+		sp.forwardRestartStop(target, useKillStop, false)
 		return RestartRequestAccepted
 	}
 	if mode == restartRequestModeStrict {
@@ -755,19 +678,16 @@ func (sp *InstanceProcess) requestRestartWithKillStopAndCommand(mode restartRequ
 		return RestartRequestSkippedStopped
 	}
 	sp.overrideCommand = strings.TrimSpace(command)
-	sp.enterRestartWaitingLocked()
+	sp.setStateLocked(processStateRestartWaiting)
 	NotifyInstanceStatusChanged(sp.InstanceSnapshotLocked().Name)
-	shouldSchedule = true
 	sp.Mu.Unlock()
 
-	if shouldSchedule {
-		go sp.scheduleAutoRestart()
-	}
+	go sp.scheduleAutoRestart()
 	return RestartRequestAccepted
 }
 
 func (sp *InstanceProcess) RequestRestartResult() RestartRequestResult {
-	return sp.requestRestart(restartRequestModeDefault)
+	return sp.requestRestartWithKillStopAndCommand(restartRequestModeDefault, false, "")
 }
 
 func (sp *InstanceProcess) RequestRestartWithKillStopAndCommand(useKillStop bool, command string) RestartRequestResult {
@@ -809,13 +729,11 @@ func (sp *InstanceProcess) StartWithCommand(command string) error {
 		return err
 	}
 	sp.Mu.Lock()
-	proxySeq, committed := sp.commitPreparedStartLocked(reserved, prepared)
+	committed := sp.commitPreparedStartLocked(reserved, prepared)
 	sp.Mu.Unlock()
 	if !committed {
 		_ = stopDaemonInstance(reserved.instanceName, true)
-		return nil
 	}
-	_ = proxySeq
 	return nil
 }
 
@@ -842,24 +760,9 @@ func (sp *InstanceProcess) Stop(force bool) {
 	}
 	if sp.State == processStateStoppingForRestart {
 		sp.cancelRestartLocked()
-		instanceName := sp.InstanceSnapshotLocked().Name
-		stopCommand := sp.InstanceSnapshotLocked().StopCommand
-		noTerminal := cfg.IsNoTerminal(sp.activeTerminalLocked())
-		sp.beginStopLocked(processStateStopping)
-		NotifyInstanceStatusChanged(instanceName)
+		target := sp.beginStopTransitionLocked(processStateStopping)
 		sp.Mu.Unlock()
-		intentCode := ipc.RuntimeCodeManualStop
-		if force {
-			intentCode = ipc.RuntimeCodeManualKill
-		}
-		if err := markDaemonInstanceRuntimeCode(instanceName, intentCode); err != nil {
-			log.Printf(msg.MarkInstanceStopIntentFailedLogFmt, instanceName, err)
-		}
-		if force {
-			_ = stopDaemonInstance(instanceName, true)
-		} else {
-			sendDaemonStopRequest(instanceName, stopCommand, noTerminal, ipc.RuntimeCodeManualStop, msg.MarkInstanceManualStopIntentFailedLogFmt, msg.WriteInstanceStopCommandFailedLogFmt)
-		}
+		sp.forwardStop(target, force)
 		return
 	}
 	if sp.State == processStateStopping {
@@ -890,25 +793,9 @@ func (sp *InstanceProcess) Stop(force bool) {
 		sp.Mu.Unlock()
 		return
 	}
-	instanceName := sp.InstanceSnapshotLocked().Name
-	stopCommand := sp.InstanceSnapshotLocked().StopCommand
-	noTerminal := cfg.IsNoTerminal(sp.activeTerminalLocked())
-	sp.beginStopLocked(processStateStopping)
-	NotifyInstanceStatusChanged(instanceName)
-	intentCode := ipc.RuntimeCodeManualStop
-	if force {
-		intentCode = ipc.RuntimeCodeManualKill
-	}
+	target := sp.beginStopTransitionLocked(processStateStopping)
 	sp.Mu.Unlock()
-
-	if err := markDaemonInstanceRuntimeCode(instanceName, intentCode); err != nil {
-		log.Printf(msg.MarkInstanceStopIntentFailedLogFmt, instanceName, err)
-	}
-	if force {
-		_ = stopDaemonInstance(instanceName, true)
-		return
-	}
-	sendDaemonStopRequest(instanceName, stopCommand, noTerminal, ipc.RuntimeCodeManualStop, msg.MarkInstanceManualStopIntentFailedLogFmt, msg.WriteInstanceStopCommandFailedLogFmt)
+	sp.forwardStop(target, force)
 }
 
 func (sp *InstanceProcess) BeginDelete() (running bool, restarting bool, starting bool, deleting bool) {
@@ -952,7 +839,7 @@ func (sp *InstanceProcess) forceShutdown() {
 	instanceName := sp.InstanceSnapshotLocked().Name
 	wasRunning := sp.Running || sp.Starting
 	if wasRunning {
-		sp.enterStoppingStateLocked()
+		sp.setStateLocked(processStateStopping)
 	}
 	sp.Mu.Unlock()
 	if wasRunning {
@@ -1020,7 +907,7 @@ func (sp *InstanceProcess) SendInput(data []byte) error {
 	}
 	instanceName := sp.InstanceSnapshotLocked().Name
 	sp.Mu.Unlock()
-	return writeDaemonInstanceInputFastPath(instanceName, data)
+	return writeDaemonInstanceStdin(instanceName, data)
 }
 
 func (sp *InstanceProcess) ResizeTerminal(cols uint16, rows uint16) error {

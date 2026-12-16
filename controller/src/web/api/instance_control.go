@@ -5,7 +5,6 @@ import (
 	"IpacPanel/controller/src/msg"
 	"IpacPanel/controller/src/process"
 	web "IpacPanel/controller/src/web"
-	"IpacPanel/controller/src/web/authz"
 
 	cfg "IpacPanel/controller/src/config"
 
@@ -15,11 +14,7 @@ import (
 )
 
 func HandleApiInstanceControl(w http.ResponseWriter, r *http.Request) {
-	authedUser, ok := authz.DefaultRuntime.CurrentAuthUser(r)
-	if !ok {
-		web.WriteUnauthorized(w)
-		return
-	}
+	authedUser := web.MustUser(r)
 
 	name, action, ok := web.ParseInstanceControlParams(w, r)
 	if !ok {

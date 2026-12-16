@@ -1,40 +1,17 @@
 import {
 	authedFetch,
-	getCSRFToken,
-	dispatchUnauthorized,
-	buildXhrUploadErrorMessage,
-	getXhrJsonResponseData,
 	createHttpError,
-	postEventStream,
 	parseJsonData,
+	postJsonData,
+	postEventStream,
 	withApiResult,
+	xhrUploadChunk,
 } from './core.js';
 
-const postFileAction = async (url, payload, actionText) => {
+const postFileAction = async (url, payload, { logMessage = '', signal } = {}) => {
 	return await withApiResult(async () => {
-		const res = await authedFetch(url, {
-			method: 'POST',
-			headers: {
-				'Content-Type': 'application/json'
-			},
-			body: JSON.stringify(payload)
-		});
-		return await parseJsonData(res);
-	}, {
-		logMessage: `[API] ${actionText}失败:`,
-	});
-};
-
-const postFileActionSilent = async (url, payload, options = {}) => {
-	const res = await authedFetch(url, {
-		method: 'POST',
-		headers: {
-			'Content-Type': 'application/json'
-		},
-		body: JSON.stringify(payload),
-		signal: options.signal || undefined,
-	});
-	return await parseJsonData(res);
+		return await postJsonData(url, payload, { signal: signal || undefined });
+	}, { logMessage });
 };
 
 export const triggerSilentDownload = (url) => {
@@ -216,23 +193,14 @@ const uploadTextBlobAsFile = async (instanceName, dirPath, fileName, blob, overw
 
 export const fetchFiles = async (name, path = '', fallback = false, page = 1, search = '', options = {}) => {
 	return await withApiResult(async () => {
-		const requestOptions = {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({
-				instance: name,
-				path,
-				fallback: fallback === true,
-				page: Math.max(1, Number(page) || 1),
-				query: String(search || '').trim(),
-				jump: !!(options && options.jump),
-			}),
-		};
-		if (options?.signal) {
-			requestOptions.signal = options.signal;
-		}
-		const res = await authedFetch('/api/file/list', requestOptions);
-		return await parseJsonData(res);
+		return await postJsonData('/api/file/list', {
+			instance: name,
+			path,
+			fallback: fallback === true,
+			page: Math.max(1, Number(page) || 1),
+			query: String(search || '').trim(),
+			jump: !!(options && options.jump),
+		}, { signal: options?.signal || undefined });
 	}, {
 		logMessage: `[API] 获取实例 ${name} 文件列表失败:`,
 	});
@@ -240,16 +208,11 @@ export const fetchFiles = async (name, path = '', fallback = false, page = 1, se
 
 export const downloadFileArchive = async (name, include, exclude = [], fallbackName = 'archive.zip') => {
 	return await withApiResult(async () => {
-		const res = await authedFetch('/api/file/archive', {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({
-				instance: name,
-				include: Array.isArray(include) ? include : [],
-				exclude: Array.isArray(exclude) ? exclude : [],
-			}),
+		const data = await postJsonData('/api/file/archive', {
+			instance: name,
+			include: Array.isArray(include) ? include : [],
+			exclude: Array.isArray(exclude) ? exclude : [],
 		});
-		const data = await parseJsonData(res);
 		const downloadUrl = String(data && data.download_url ? data.download_url : '').trim();
 		const filename = String(data && data.filename ? data.filename : fallbackName).trim() || 'archive.zip';
 		triggerSilentDownload(downloadUrl);
@@ -266,7 +229,7 @@ const createEmptyFile = async (name, path, fileName, content = '', overwrite = f
 		name: fileName,
 		content,
 		overwrite: !!overwrite,
-	}, '创建文件');
+	}, { logMessage: '[API] 创建文件失败:' });
 };
 
 export const createDirectory = async (name, path, dirName) => {
@@ -274,7 +237,7 @@ export const createDirectory = async (name, path, dirName) => {
 		instance: name,
 		path,
 		name: dirName,
-	}, '创建目录');
+	}, { logMessage: '[API] 创建目录失败:' });
 };
 
 export const renameFile = async (name, path, newName) => {
@@ -282,14 +245,14 @@ export const renameFile = async (name, path, newName) => {
 		instance: name,
 		path,
 		new_name: newName,
-	}, '重命名');
+	}, { logMessage: '[API] 重命名失败:' });
 };
 
 export const deleteFile = async (name, path) => {
 	return await postFileAction('/api/file/delete', {
 		instance: name,
 		path,
-	}, '删除');
+	}, { logMessage: '[API] 删除失败:' });
 };
 
 export const readFileContent = async (name, path, options = {}) => {
@@ -327,14 +290,7 @@ export const readFileContent = async (name, path, options = {}) => {
 
 const saveFileContentDetailed = async (name, path, content) => {
 	return await withApiResult(async () => {
-		const res = await authedFetch('/api/file/save', {
-			method: 'POST',
-			headers: {
-				'Content-Type': 'application/json'
-			},
-			body: JSON.stringify({ instance: name, path, content })
-		});
-		return await parseJsonData(res);
+		return await postJsonData('/api/file/save', { instance: name, path, content });
 	}, { logMessage: `[API] 保存文件 ${path} 失败:` });
 };
 
@@ -361,104 +317,19 @@ export const saveFileContentAdaptive = async (name, path, content, options = {})
 };
 
 export const initFileUpload = async (name, payload) => {
-	return await postFileActionSilent('/api/file/upload/init', Object.assign({}, payload || {}, { instance: name }));
+	return await postJsonData('/api/file/upload/init', Object.assign({}, payload || {}, { instance: name }));
 };
 
 export const abortFileUpload = async (name, uploadId) => {
-	return await postFileActionSilent('/api/file/upload/abort', {
-		instance: name,
-		upload_id: uploadId,
-	});
+	return await postJsonData('/api/file/upload/abort', { instance: name, upload_id: uploadId });
 };
 
 const completeFileUpload = async (name, uploadId, options = {}) => {
-	return await postFileActionSilent('/api/file/upload/complete', {
-		instance: name,
-		upload_id: uploadId,
-	}, options);
+	return await postJsonData('/api/file/upload/complete', { instance: name, upload_id: uploadId }, { signal: options.signal || undefined });
 };
 
-const uploadBinaryWithXhr = (url, body, headers, onProgress, options = {}) => new Promise((resolve, reject) => {
-	const xhr = new XMLHttpRequest();
-	const signal = options && options.signal ? options.signal : null;
-	let cleaned = false;
-	const cleanup = () => {
-		if (cleaned) {
-			return;
-		}
-		cleaned = true;
-		if (signal) {
-			signal.removeEventListener('abort', onAbort);
-		}
-	};
-	const onAbort = () => {
-		try {
-			xhr.abort();
-		} catch (e) {
-			// ignore
-		}
-	};
-	if (signal) {
-		if (signal.aborted) {
-			const err = new Error('中止');
-			err.name = 'AbortError';
-			reject(err);
-			return;
-		}
-		signal.addEventListener('abort', onAbort, { once: true });
-	}
-
-	xhr.open('POST', url);
-	const csrfToken = getCSRFToken();
-	if (csrfToken) {
-		xhr.setRequestHeader('X-CSRF-Token', csrfToken);
-	}
-	Object.entries(headers || {}).forEach(([key, value]) => {
-		xhr.setRequestHeader(key, String(value));
-	});
-	xhr.responseType = 'json';
-
-	xhr.upload.onprogress = (event) => {
-		if (event.lengthComputable && typeof onProgress === 'function') {
-			onProgress(event.loaded, event.total);
-		}
-	};
-
-	xhr.onload = async () => {
-		cleanup();
-		if (xhr.status === 401) {
-			dispatchUnauthorized();
-			const err = new Error('未授权');
-			err.name = 'UnauthorizedError';
-			reject(err);
-			return;
-		}
-		if (xhr.status >= 200 && xhr.status < 300) {
-			const responseData = getXhrJsonResponseData(xhr);
-			resolve(responseData || xhr.response || { ok: true });
-			return;
-		}
-
-		const message = await buildXhrUploadErrorMessage(xhr);
-		reject(new Error(message));
-	};
-
-	xhr.onerror = () => {
-		cleanup();
-		reject(new Error('Network Error'));
-	};
-
-	xhr.onabort = () => {
-		cleanup();
-		const err = new Error('aborted');
-		err.name = 'AbortError';
-		reject(err);
-	};
-	xhr.send(body);
-});
-
 export const uploadFileChunk = async (name, uploadId, index, chunk, onProgress, options = {}) => {
-	return await uploadBinaryWithXhr('/api/file/upload/chunk', chunk, {
+	return await xhrUploadChunk('/api/file/upload/chunk', chunk, {
 		'X-Ipac-Upload-Id': uploadId || '',
 		'X-Ipac-Chunk-Index': index,
 		'X-Ipac-Instance': name || '',

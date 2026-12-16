@@ -62,11 +62,7 @@ func HandleApiInstanceWs(w http.ResponseWriter, r *http.Request) {
 		web.WriteAPIError(w, http.StatusInternalServerError, msg.InternalServerError, nil)
 		return
 	}
-	authedUser, ok := authz.DefaultRuntime.CurrentAuthUser(r)
-	if !ok {
-		web.WriteUnauthorized(w)
-		return
-	}
+	authedUser := web.MustUser(r)
 	username := authedUser.User
 	sp, ok := web.RequireInstanceProcessByExactName(w, authedUser, params.Instance)
 	if !ok {

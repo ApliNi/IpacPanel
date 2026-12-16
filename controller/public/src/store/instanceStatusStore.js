@@ -1,7 +1,5 @@
-import { sseClient } from './sseClient.js';
-
-const listeners = new Set();
-const readyWaiters = new Set();
+import sseClient from './sseClient.js';
+import { createStoreBase } from './storeBase.js';
 
 const storeState = {
 	instances: [],
@@ -14,63 +12,30 @@ const cloneInstances = (instances) => Array.isArray(instances)
 	? instances.map((item) => ({ ...item }))
 	: [];
 
-const emit = (changedNames = null) => {
-	const snapshot = getSnapshot();
-	if (snapshot.ready) {
-		readyWaiters.forEach((waiter) => waiter.resolve(snapshot));
-		readyWaiters.clear();
-	}
-	listeners.forEach((listener) => {
-		try {
-			listener(snapshot, changedNames);
-		} catch (error) {
-			console.error('[SSE] 实例状态订阅回调失败:', error);
-		}
-	});
-};
-
-const rejectReadyWaiters = (error) => {
-	readyWaiters.forEach((waiter) => waiter.reject(error));
-	readyWaiters.clear();
-};
-
-export const getSnapshot = () => ({
+const getSnapshot = () => ({
 	instances: cloneInstances(storeState.instances),
 	version: storeState.version,
 	ready: storeState.ready,
 });
 
-export const getInstance = (name) => {
+const getInstance = (name) => {
 	const target = String(name || '').trim();
 	if (!target) return null;
 	const found = storeState.instances.find((item) => String(item?.name || '') === target);
 	return found ? { ...found } : null;
 };
 
-export const subscribe = (listener) => {
-	if (typeof listener !== 'function') {
-		return () => {};
-	}
-	listeners.add(listener);
-	listener(getSnapshot());
-	return () => listeners.delete(listener);
-};
-
-export const waitForReady = () => {
-	if (storeState.ready) {
-		return Promise.resolve(getSnapshot());
-	}
-	start();
-	return new Promise((resolve, reject) => {
-		readyWaiters.add({ resolve, reject });
-	});
-};
+const base = createStoreBase({
+	getSnapshot,
+	start: () => start(),
+	label: '[SSE] 实例状态订阅回调失败:',
+});
 
 const replaceSnapshot = (payload) => {
 	storeState.instances = cloneInstances(payload?.items);
 	storeState.version = Number.isFinite(payload?.version) ? Number(payload.version) : 0;
 	storeState.ready = true;
-	emit();
+	base.emit();
 };
 
 const applyPatch = (payload) => {
@@ -107,7 +72,7 @@ const applyPatch = (payload) => {
 		sseClient.reconnect();
 		return;
 	}
-	emit(changedNames);
+	base.emit(changedNames);
 };
 
 sseClient.on('snapshot', (payload) => {
@@ -130,11 +95,11 @@ sseClient.on('patch', (payload) => {
 
 sseClient.on('auth_required', () => {
 	if (!storeState.started) return;
-	rejectReadyWaiters(new Error('需要身份验证'));
+	base.rejectReadyWaiters(new Error('需要身份验证'));
 	stop();
 });
 
-export const start = () => {
+const start = () => {
 	if (storeState.started) return;
 	storeState.started = true;
 	sseClient.start();
@@ -143,24 +108,21 @@ export const start = () => {
 	}
 };
 
-export const stop = () => {
+const stop = () => {
 	if (!storeState.started) return;
 	storeState.started = false;
 	sseClient.stop();
 	storeState.ready = false;
 	storeState.version = 0;
 	storeState.instances = [];
-	rejectReadyWaiters(new Error('实例状态流已停止'));
-	emit();
+	base.rejectReadyWaiters(new Error('实例状态流已停止'));
+	base.emit();
 };
 
-export const instanceStatusStore = {
+export default {
 	start,
-	stop,
-	subscribe,
+	subscribe: base.subscribe,
 	getSnapshot,
 	getInstance,
-	waitForReady,
+	waitForReady: base.waitForReady,
 };
-
-export default instanceStatusStore;

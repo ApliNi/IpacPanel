@@ -1,4 +1,4 @@
-import { closeAnimatedModal, openAnimatedModal, syncToggleButtons } from '../utils/utils.js';
+import { syncToggleButtons } from '../utils/utils.js';
 
 export const applyInstanceModalPageState = ({ dom, pageState, modalState, page }) => {
 	pageState.instanceModalPage = page || 'basic';
@@ -62,16 +62,3 @@ export const bindInstanceModalViewEvents = ({ dom, onSwitchPage, onOpenHelp }) =
 	}
 };
 
-export const openInstanceHelpModal = (modal) => {
-	if (!modal) {
-		return;
-	}
-	openAnimatedModal(modal);
-};
-
-export const closeInstanceHelpModal = (modal, timer, onClosed) => {
-	if (!modal || modal.style.display === 'none') {
-		return timer;
-	}
-	return closeAnimatedModal(modal, timer, onClosed);
-};

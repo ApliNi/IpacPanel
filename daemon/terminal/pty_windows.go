@@ -48,11 +48,6 @@ type Proxy struct {
 const windowsPTYWaitFallbackTimeout = 5 * time.Second
 const windowsPTYReadClosedWaitTimeout = 2 * time.Second
 
-const (
-	defaultPTYCols uint16 = 80
-	defaultPTYRows uint16 = 24
-)
-
 type windowsPTYWaitResult struct {
 	err error
 }
@@ -268,37 +263,6 @@ func startWindowsPTY(path string, argv []string, cols uint16, rows uint16) (*Pro
 	return newWindowsProxy(&Proxy{pty: cpty, processTree: processTree}), nil
 }
 
-func defaultTerminalEnv(env []string, caseInsensitive bool) []string {
-	values := append([]string(nil), env...)
-	values = appendEnvIfMissing(values, "TERM", "xterm-256color", caseInsensitive)
-	values = appendEnvIfMissing(values, "LANG", "C.UTF-8", caseInsensitive)
-	values = appendEnvIfMissing(values, "LC_CTYPE", "C.UTF-8", caseInsensitive)
-	return values
-}
-
-func appendEnvIfMissing(env []string, key string, value string, caseInsensitive bool) []string {
-	for _, item := range env {
-		name, _, ok := strings.Cut(item, "=")
-		if !ok {
-			continue
-		}
-		if name == key || (caseInsensitive && strings.EqualFold(name, key)) {
-			return env
-		}
-	}
-	return append(env, key+"="+value)
-}
-
-func normalizePTYSize(cols uint16, rows uint16) (uint16, uint16) {
-	if cols == 0 {
-		cols = defaultPTYCols
-	}
-	if rows == 0 {
-		rows = defaultPTYRows
-	}
-	return cols, rows
-}
-
 func startWindowsPipe(path string, argv []string) (*Proxy, error) {
 	cmd, err := BuildCommand(path, argv)
 	if err != nil {
@@ -358,22 +322,6 @@ func newWindowsProxy(p *Proxy) *Proxy {
 	p.waitWake = make(chan struct{})
 	p.readClosed = make(chan struct{})
 	return p
-}
-
-func (p *Proxy) UpdateEncoding(inputEncoding string, outputEncoding string) error {
-	if _, ok := NormalizeTerminalEncoding(inputEncoding); !ok {
-		return errors.New("terminal encoding is invalid")
-	}
-	if _, ok := NormalizeTerminalEncoding(outputEncoding); !ok {
-		return errors.New("terminal encoding is invalid")
-	}
-	if p.inputWriter != nil {
-		p.inputWriter.SetEncoding(inputEncoding)
-	}
-	if p.outputReader != nil {
-		p.outputReader.SetEncoding(outputEncoding)
-	}
-	return nil
 }
 
 func (p *Proxy) Read(b []byte) (int, error) {
@@ -609,15 +557,6 @@ func (p *Proxy) waitWindowsPTYResult(ctx context.Context, cancel context.CancelF
 		err := ctx.Err()
 		p.CleanupProcessTree()
 		return err
-	}
-}
-
-func (p *Proxy) CleanupProcessTree() {
-	if p == nil || p.processTree == nil {
-		return
-	}
-	if err := p.processTree.CloseAndKillResidual(); err != nil {
-		log.Printf("proxy best-effort residual process tree cleanup error: %v", err)
 	}
 }
 

@@ -1,5 +1,5 @@
 import { mainModalOverlay } from "../ui.js";
-import { clearTimer, withActionsDisabled } from '../utils/utils.js';
+import { clearTimer, closeAnimatedModal, openAnimatedModal, withActionsDisabled } from '../utils/utils.js';
 import { updateGroup } from '../api/instance.js';
 import { showAlert, showConfirm } from './dialog.js';
 
@@ -238,13 +238,9 @@ const applyPage = (page) => {
 
 const close = () => {
     if (!dom.modal) return;
-    dom.modal.classList.remove('visible');
-    dom.modal.classList.add('closing');
-    modalState.closeTimer = setTimeout(() => {
-        dom.modal.style.display = 'none';
-        dom.modal.classList.remove('closing');
+    modalState.closeTimer = closeAnimatedModal(dom.modal, modalState.closeTimer, () => {
         modalState.closeTimer = null;
-    }, 280);
+    });
 };
 
 const ensureGroupHasInstances = async () => {
@@ -360,10 +356,8 @@ const open = ({ groupName, createGroupName, instances, existingGroups }) => {
     }
     applyPage('rename');
 
-    dom.modal.style.display = 'flex';
-    dom.modal.classList.remove('closing');
+    openAnimatedModal(dom.modal);
     requestAnimationFrame(() => {
-        dom.modal.classList.add('visible');
         dom.nameInput.focus();
         if (dom.nameInput.setSelectionRange) {
             const len = dom.nameInput.value.length;

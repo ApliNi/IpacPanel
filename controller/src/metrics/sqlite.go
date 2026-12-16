@@ -26,6 +26,7 @@ const (
 	sqliteCompactBatchDuration   = 2 * time.Hour
 	dashboardSQLiteDBName        = "dashboard.sqlite3"
 )
+
 type sqliteBatchDeviceKey struct {
 	kind int64
 	name string
@@ -34,6 +35,10 @@ type sqliteBatchDeviceKey struct {
 type sqliteBatchDeviceRange struct {
 	firstTS int64
 	lastTS  int64
+}
+
+func logSQLiteWarning(action string, err error) {
+	_ = log.Output(3, fmt.Sprintf(msg.DashboardSQLiteWarningLogFmt, action, err))
 }
 
 func (c *Collector) takeSQLitePendingLocked() []Sample {
@@ -55,28 +60,24 @@ func (c *Collector) flushSQLitePending() {
 	path := c.sqlitePath
 	generation := c.sqliteGeneration
 	c.mu.Unlock()
-	c.writeSQLiteSamplesToCurrentPath(path, generation, pending)
-}
-
-func (c *Collector) writeSQLiteSamplesToCurrentPath(path string, generation uint64, samples []Sample) {
-	if len(samples) == 0 {
+	if len(pending) == 0 {
 		return
 	}
 	if err := c.ensureSQLite(path, generation); err != nil {
-		log.Printf(msg.DashboardSQLiteInitFailedWarningLogFmt, err)
+		logSQLiteWarning("初始化数据库失败", err)
 		return
 	}
 	c.sqliteMu.Lock()
 	db := c.currentDBForPath(path, generation)
 	if db == nil {
 		c.sqliteMu.Unlock()
-		c.writeSQLiteSamplesToStandalonePath(path, samples)
+		c.writeSQLiteSamplesToStandalonePath(path, pending)
 		return
 	}
-	err := writeSQLiteSamples(db, samples)
+	err := writeSQLiteSamples(db, pending)
 	c.sqliteMu.Unlock()
 	if err != nil {
-		log.Printf(msg.DashboardSQLiteWriteDataFailedWarningLogFmt, err)
+		logSQLiteWarning("写入仪表板数据失败", err)
 	}
 }
 
@@ -86,28 +87,28 @@ func (c *Collector) writeSQLiteSamplesToStandalonePath(path string, samples []Sa
 	}
 	path = normalizeSQLitePath(path)
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
-		log.Printf(msg.DashboardSQLiteCreateDirFailedWarningLogFmt, err)
+		logSQLiteWarning("创建仪表板数据库目录失败", err)
 		return
 	}
 	db, err := openSQLite(path)
 	if err != nil {
-		log.Printf(msg.DashboardSQLiteInitFailedWarningLogFmt, err)
+		logSQLiteWarning("初始化数据库失败", err)
 		return
 	}
 	defer func() {
 		if err := db.Close(); err != nil {
-			log.Printf(msg.DashboardSQLiteCloseFailedWarningLogFmt, err)
+			logSQLiteWarning("关闭数据库失败", err)
 		}
 	}()
 	if err := writeSQLiteSamples(db, samples); err != nil {
-		log.Printf(msg.DashboardSQLiteWriteDataFailedWarningLogFmt, err)
+		logSQLiteWarning("写入仪表板数据失败", err)
 	}
 }
 
 func (c *Collector) startSQLiteMaintenance(path string, maxDay int, compactAfterDay int, generation uint64) {
 	go func() {
 		if err := c.ensureSQLite(path, generation); err != nil {
-			log.Printf(msg.DashboardSQLiteInitFailedWarningLogFmt, err)
+			logSQLiteWarning("初始化数据库失败", err)
 			return
 		}
 		if !c.sqliteStateMatches(path, generation) {
@@ -121,6 +122,10 @@ func (c *Collector) sqliteStateMatches(path string, generation uint64) bool {
 	path = normalizeSQLitePath(path)
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.sqliteStateMatchesLocked(path, generation)
+}
+
+func (c *Collector) sqliteStateMatchesLocked(path string, generation uint64) bool {
 	if !c.enabled || c.storageMode != storageModeSQLite || c.sqlitePath != path {
 		return false
 	}
@@ -148,7 +153,7 @@ func (c *Collector) ensureSQLite(path string, generation uint64) error {
 	c.mu.Unlock()
 	if oldDB != nil {
 		if err := oldDB.Close(); err != nil {
-			log.Printf(msg.DashboardSQLiteCloseOldFailedWarningLogFmt, err)
+			logSQLiteWarning("关闭旧数据库失败", err)
 		}
 	}
 	if generation != 0 && !c.sqliteStateMatches(path, generation) {
@@ -162,10 +167,10 @@ func (c *Collector) ensureSQLite(path string, generation uint64) error {
 		return err
 	}
 	c.mu.Lock()
-	if generation != 0 && (!c.enabled || c.storageMode != storageModeSQLite || c.sqlitePath != path || c.sqliteGeneration != generation) {
+	if generation != 0 && !c.sqliteStateMatchesLocked(path, generation) {
 		c.mu.Unlock()
 		if err := db.Close(); err != nil {
-			log.Printf(msg.DashboardSQLiteCloseExpiredFailedWarningLogFmt, err)
+			logSQLiteWarning("关闭过期数据库失败", err)
 		}
 		return nil
 	}
@@ -185,7 +190,7 @@ func (c *Collector) closeSQLite() {
 	c.mu.Unlock()
 	if db != nil {
 		if err := db.Close(); err != nil {
-			log.Printf(msg.DashboardSQLiteCloseFailedWarningLogFmt, err)
+			logSQLiteWarning("关闭数据库失败", err)
 		}
 	}
 }
@@ -317,7 +322,7 @@ func writeSQLiteSamples(db *sql.DB, samples []Sample) error {
 	defer cancel()
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf(msg.DashboardSQLiteBeginTxFailedFmt, err)
+		return fmt.Errorf(msg.DashboardSQLiteBeginTxFailedFmt, "", err)
 	}
 	committed := false
 	defer func() {
@@ -391,25 +396,15 @@ ON CONFLICT(device_id, ts, seq) DO UPDATE SET
 	deviceRanges := make(map[sqliteBatchDeviceKey]sqliteBatchDeviceRange)
 	for i := range samples {
 		ts := samples[i].Time.Unix()
-		for _, dev := range samples[i].interfaces {
-			k := sqliteBatchDeviceKey{kind: dashboardDeviceKindNIC, name: dev.name}
-			if r, ok := deviceRanges[k]; !ok {
-				deviceRanges[k] = sqliteBatchDeviceRange{firstTS: ts, lastTS: ts}
-			} else {
-				if ts < r.firstTS {
-					r.firstTS = ts
+		groups := samples[i].deviceGroups()
+		for g := range groups {
+			for _, dev := range groups[g].rates {
+				k := sqliteBatchDeviceKey{kind: groups[g].kind, name: dev.name}
+				r, ok := deviceRanges[k]
+				if !ok {
+					deviceRanges[k] = sqliteBatchDeviceRange{firstTS: ts, lastTS: ts}
+					continue
 				}
-				if ts > r.lastTS {
-					r.lastTS = ts
-				}
-				deviceRanges[k] = r
-			}
-		}
-		for _, dev := range samples[i].disks {
-			k := sqliteBatchDeviceKey{kind: dashboardDeviceKindDisk, name: dev.name}
-			if r, ok := deviceRanges[k]; !ok {
-				deviceRanges[k] = sqliteBatchDeviceRange{firstTS: ts, lastTS: ts}
-			} else {
 				if ts < r.firstTS {
 					r.firstTS = ts
 				}
@@ -436,21 +431,18 @@ ON CONFLICT(device_id, ts, seq) DO UPDATE SET
 		if _, err := sampleStmt.ExecContext(ctx, ts, sample.Seq, normalizedFloat(sample.CPUPercent), sample.MemoryUsedBytes, sample.MemoryTotalBytes, sample.SwapUsedBytes, sample.SwapTotalBytes, sample.NetworkRxBPS, sample.NetworkTxBPS, sample.DiskReadBPS, sample.DiskWriteBPS, sample.TCPConnectionCount, sample.UDPConnectionCount); err != nil {
 			return fmt.Errorf(msg.DashboardSQLiteWriteSampleFailedFmt, err)
 		}
-		for _, dev := range sample.interfaces {
-			deviceID := deviceIDs[sqliteBatchDeviceKey{kind: dashboardDeviceKindNIC, name: dev.name}]
-			if _, err := deviceMetricStmt.ExecContext(ctx, ts, sample.Seq, deviceID, dev.read, dev.write); err != nil {
-				return fmt.Errorf(msg.DashboardSQLiteWriteDeviceSampleFailedFmt, err)
-			}
-		}
-		for _, dev := range sample.disks {
-			deviceID := deviceIDs[sqliteBatchDeviceKey{kind: dashboardDeviceKindDisk, name: dev.name}]
-			if _, err := deviceMetricStmt.ExecContext(ctx, ts, sample.Seq, deviceID, dev.read, dev.write); err != nil {
-				return fmt.Errorf(msg.DashboardSQLiteWriteDeviceSampleFailedFmt, err)
+		groups := sample.deviceGroups()
+		for g := range groups {
+			for _, dev := range groups[g].rates {
+				deviceID := deviceIDs[sqliteBatchDeviceKey{kind: groups[g].kind, name: dev.name}]
+				if _, err := deviceMetricStmt.ExecContext(ctx, ts, sample.Seq, deviceID, dev.read, dev.write); err != nil {
+					return fmt.Errorf(msg.DashboardSQLiteWriteDeviceSampleFailedFmt, err)
+				}
 			}
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf(msg.DashboardSQLiteCommitTxFailedFmt, err)
+		return fmt.Errorf(msg.DashboardSQLiteCommitTxFailedFmt, "", err)
 	}
 	committed = true
 	return nil
@@ -472,10 +464,10 @@ func (c *Collector) querySQLiteSamples(path string, generation uint64, from time
 	bucketSeconds := sqliteDashboardQueryBucketSeconds(fromUnix, toUnix, maxPoints)
 	samples := querySQLiteBucketedSamples(db, fromUnix, toUnix, from1mBucket, to1mBucket, bucketSeconds, maxPoints)
 	if nic != "" {
-		c.fillSQLiteBucketedNetworkCounters(db, samples, nic, fromUnix, toUnix, from1mBucket, to1mBucket, bucketSeconds)
+		c.fillSQLiteBucketedDeviceCounters(db, samples, dashboardDeviceNIC, nic, fromUnix, toUnix, from1mBucket, to1mBucket, bucketSeconds)
 	}
 	if diskName != "" {
-		c.fillSQLiteBucketedDiskCounters(db, samples, diskName, fromUnix, toUnix, from1mBucket, to1mBucket, bucketSeconds)
+		c.fillSQLiteBucketedDeviceCounters(db, samples, dashboardDeviceDisk, diskName, fromUnix, toUnix, from1mBucket, to1mBucket, bucketSeconds)
 	}
 	return samples
 }
@@ -505,23 +497,14 @@ func querySQLiteBucketedSamples(db *sql.DB, fromUnix int64, toUnix int64, from1m
 		seq,
 		1 AS sample_count,
 		cpu_percent AS cpu_avg,
-		cpu_percent AS cpu_max,
 		memory_used_bytes AS memory_used_avg,
-		memory_used_bytes AS memory_used_max,
 		memory_total_bytes,
 		swap_used_bytes AS swap_used_avg,
-		swap_used_bytes AS swap_used_max,
 		swap_total_bytes,
-		network_rx_bps AS network_rx_avg,
-		network_tx_bps AS network_tx_avg,
 		network_rx_bps AS network_rx_max,
 		network_tx_bps AS network_tx_max,
-		disk_read_bps AS disk_read_avg,
-		disk_write_bps AS disk_write_avg,
 		disk_read_bps AS disk_read_max,
 		disk_write_bps AS disk_write_max,
-		tcp_connection_count AS tcp_connection_avg,
-		udp_connection_count AS udp_connection_avg,
 		tcp_connection_count AS tcp_connection_max,
 		udp_connection_count AS udp_connection_max
 	FROM dashboard_samples_1s
@@ -539,23 +522,14 @@ func querySQLiteBucketedSamples(db *sql.DB, fromUnix int64, toUnix int64, from1m
 		bucket_ts AS seq,
 		sample_count,
 		cpu_avg,
-		cpu_max,
 		memory_used_avg,
-		memory_used_max,
 		memory_total_bytes,
 		swap_used_avg,
-		swap_used_max,
 		swap_total_bytes,
-		network_rx_avg,
-		network_tx_avg,
 		network_rx_max,
 		network_tx_max,
-		disk_read_avg,
-		disk_write_avg,
 		disk_read_max,
 		disk_write_max,
-		tcp_connection_avg,
-		udp_connection_avg,
 		tcp_connection_max,
 		udp_connection_max
 	FROM dashboard_samples_1m
@@ -564,7 +538,6 @@ func querySQLiteBucketedSamples(db *sql.DB, fromUnix int64, toUnix int64, from1m
 	SELECT
 		? + ((ts - ?) / ?) * ? AS bucket_ts,
 		MIN(seq) AS seq,
-		SUM(sample_count) AS total_count,
 		SUM(cpu_avg * sample_count) / SUM(sample_count) AS cpu_percent,
 		CAST(SUM(memory_used_avg * sample_count) / SUM(sample_count) AS INTEGER) AS memory_used_bytes,
 		MAX(memory_total_bytes) AS memory_total_bytes,
@@ -597,7 +570,7 @@ FROM bucketed
 ORDER BY bucket_ts ASC
 LIMIT ?`, fromUnix, toUnix, from1mBucket, to1mBucket, fromUnix, fromUnix, bucketSeconds, bucketSeconds, maxPoints)
 	if err != nil {
-		log.Printf(msg.DashboardSQLiteQueryAggregateSamplesFailedWarningLogFmt, err)
+		logSQLiteWarning("查询仪表板聚合样本失败", err)
 		return nil
 	}
 	defer rows.Close()
@@ -606,14 +579,14 @@ LIMIT ?`, fromUnix, toUnix, from1mBucket, to1mBucket, fromUnix, fromUnix, bucket
 		var sample Sample
 		var ts int64
 		if err := rows.Scan(&ts, &sample.Seq, &sample.CPUPercent, &sample.MemoryUsedBytes, &sample.MemoryTotalBytes, &sample.SwapUsedBytes, &sample.SwapTotalBytes, &sample.NetworkRxBPS, &sample.NetworkTxBPS, &sample.DiskReadBPS, &sample.DiskWriteBPS, &sample.TCPConnectionCount, &sample.UDPConnectionCount); err != nil {
-			log.Printf(msg.DashboardSQLiteParseAggregateSamplesFailedWarningLogFmt, err)
+			logSQLiteWarning("解析仪表板聚合样本失败", err)
 			return samples
 		}
 		sample.Time = time.Unix(ts, 0)
 		samples = append(samples, sample)
 	}
 	if err := rows.Err(); err != nil {
-		log.Printf(msg.DashboardSQLiteScanAggregateSamplesFailedWarningLogFmt, err)
+		logSQLiteWarning("扫描仪表板聚合样本失败", err)
 	}
 	return samples
 }
@@ -634,7 +607,7 @@ func (c *Collector) querySQLiteHardware(path string, generation uint64) ([]strin
 	}
 	rows, err := db.Query(`SELECT kind, name FROM dashboard_devices ORDER BY kind ASC, name ASC`)
 	if err != nil {
-		log.Printf(msg.DashboardSQLiteQueryHardwareFailedWarningLogFmt, err)
+		logSQLiteWarning("查询硬件信息失败", err)
 		return nil, nil
 	}
 	defer rows.Close()
@@ -644,7 +617,7 @@ func (c *Collector) querySQLiteHardware(path string, generation uint64) ([]strin
 		var kind int64
 		var name string
 		if err := rows.Scan(&kind, &name); err != nil {
-			log.Printf(msg.DashboardSQLiteParseHardwareFailedWarningLogFmt, err)
+			logSQLiteWarning("解析硬件信息失败", err)
 			return interfaces, disks
 		}
 		if kind == dashboardDeviceKindNIC {
@@ -654,7 +627,7 @@ func (c *Collector) querySQLiteHardware(path string, generation uint64) ([]strin
 		}
 	}
 	if err := rows.Err(); err != nil {
-		log.Printf(msg.DashboardSQLiteScanHardwareFailedWarningLogFmt, err)
+		logSQLiteWarning("扫描硬件信息失败", err)
 	}
 
 	c.hwCacheMu.Lock()
@@ -666,14 +639,6 @@ func (c *Collector) querySQLiteHardware(path string, generation uint64) ([]strin
 	c.hwCacheMu.Unlock()
 
 	return interfaces, disks
-}
-
-func (c *Collector) fillSQLiteBucketedNetworkCounters(db *sql.DB, samples []Sample, nic string, fromUnix int64, toUnix int64, from1mBucket int64, to1mBucket int64, bucketSeconds int64) {
-	c.fillSQLiteBucketedDeviceCounters(db, samples, dashboardDeviceNIC, nic, fromUnix, toUnix, from1mBucket, to1mBucket, bucketSeconds)
-}
-
-func (c *Collector) fillSQLiteBucketedDiskCounters(db *sql.DB, samples []Sample, diskName string, fromUnix int64, toUnix int64, from1mBucket int64, to1mBucket int64, bucketSeconds int64) {
-	c.fillSQLiteBucketedDeviceCounters(db, samples, dashboardDeviceDisk, diskName, fromUnix, toUnix, from1mBucket, to1mBucket, bucketSeconds)
 }
 
 func (c *Collector) fillSQLiteBucketedDeviceCounters(db *sql.DB, samples []Sample, kind string, name string, fromUnix int64, toUnix int64, from1mBucket int64, to1mBucket int64, bucketSeconds int64) {
@@ -727,7 +692,7 @@ SELECT
 FROM bucketed
 ORDER BY bucket_ts ASC`, deviceKind, name, fromUnix, toUnix, deviceKind, name, from1mBucket, to1mBucket, fromUnix, fromUnix, bucketSeconds, bucketSeconds)
 	if err != nil {
-		log.Printf(msg.DashboardSQLiteQueryDeviceAggregateSamplesFailedWarningLogFmt, err)
+		logSQLiteWarning("查询设备聚合样本失败", err)
 		return
 	}
 	defer rows.Close()
@@ -739,40 +704,18 @@ ORDER BY bucket_ts ASC`, deviceKind, name, fromUnix, toUnix, deviceKind, name, f
 		var ts int64
 		var read, write uint64
 		if err := rows.Scan(&ts, &read, &write); err != nil {
-			log.Printf(msg.DashboardSQLiteParseDeviceAggregateSamplesFailedWarningLogFmt, err)
+			logSQLiteWarning("解析设备聚合样本失败", err)
 			return
 		}
 		index, ok := indexes[ts]
 		if !ok {
 			continue
 		}
-		if kind == dashboardDeviceNIC {
-			var updated bool
-			for i := range samples[index].interfaces {
-				if samples[index].interfaces[i].name == name {
-					samples[index].interfaces[i].read = read
-					samples[index].interfaces[i].write = write
-					updated = true
-					break
-				}
-			}
-			if !updated {
-				samples[index].interfaces = append(samples[index].interfaces, deviceRate{name: name, read: read, write: write})
-			}
-		} else {
-			var updated bool
-			for i := range samples[index].disks {
-				if samples[index].disks[i].name == name {
-					samples[index].disks[i].read = read
-					samples[index].disks[i].write = write
-					updated = true
-					break
-				}
-			}
-			if !updated {
-				samples[index].disks = append(samples[index].disks, deviceRate{name: name, read: read, write: write})
-			}
+		rates := &samples[index].interfaces
+		if kind == dashboardDeviceDisk {
+			rates = &samples[index].disks
 		}
+		setDeviceRate(rates, name, read, write)
 	}
 }
 
@@ -781,7 +724,7 @@ func (c *Collector) cleanupSQLiteIfCurrent(path string, maxDay int, compactAfter
 		return
 	}
 	if err := c.compactSQLite1sSamplesIfCurrent(path, compactAfterDay, generation); err != nil {
-		log.Printf(msg.DashboardSQLiteCompactOldSecondSamplesFailedWarningLogFmt, err)
+		logSQLiteWarning("压缩旧仪表板秒级样本失败", err)
 	}
 	c.sqliteMu.Lock()
 	defer c.sqliteMu.Unlock()
@@ -794,25 +737,25 @@ func (c *Collector) cleanupSQLiteDB(db *sql.DB, maxDay int) {
 	}
 	cutoff := beginningOfLocalDay(time.Now()).AddDate(0, 0, -maxDay+1).Unix()
 	if _, err := db.Exec(`DELETE FROM dashboard_device_samples_1s WHERE ts < ?`, cutoff); err != nil {
-		log.Printf(msg.DashboardSQLiteCleanupOldSecondDeviceSamplesFailedWarningLogFmt, err)
+		logSQLiteWarning("清理旧秒级设备样本失败", err)
 	}
 	if _, err := db.Exec(`DELETE FROM dashboard_samples_1s WHERE ts < ?`, cutoff); err != nil {
-		log.Printf(msg.DashboardSQLiteCleanupOldSecondSamplesFailedWarningLogFmt, err)
+		logSQLiteWarning("清理旧秒级仪表板样本失败", err)
 	}
 	if _, err := db.Exec(`DELETE FROM dashboard_device_samples_1m WHERE bucket_ts < ?`, cutoff); err != nil {
-		log.Printf(msg.DashboardSQLiteCleanupOldDeviceSamplesFailedWarningLogFmt, err)
+		logSQLiteWarning("清理旧设备样本失败", err)
 	}
 	if _, err := db.Exec(`DELETE FROM dashboard_samples_1m WHERE bucket_ts < ?`, cutoff); err != nil {
-		log.Printf(msg.DashboardSQLiteCleanupOldSamplesFailedWarningLogFmt, err)
+		logSQLiteWarning("清理旧仪表板样本失败", err)
 	}
 	if _, err := db.Exec(`DELETE FROM dashboard_devices WHERE last_seen_ts < ?`, cutoff); err != nil {
-		log.Printf(msg.DashboardSQLiteCleanupOldHardwareFailedWarningLogFmt, err)
+		logSQLiteWarning("清理旧硬件信息失败", err)
 	}
 	if _, err := db.Exec(`PRAGMA incremental_vacuum`); err != nil {
-		log.Printf(msg.DashboardSQLiteVacuumFailedWarningLogFmt, err)
+		logSQLiteWarning("回收仪表板数据库空间失败", err)
 	}
 	if _, err := db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
-		log.Printf(msg.DashboardSQLiteTruncateWALFailedWarningLogFmt, err)
+		logSQLiteWarning("截断仪表板 WAL 失败", err)
 	}
 }
 
@@ -878,7 +821,7 @@ func compactSQLite1sSamplesBatch(db *sql.DB, batchStart int64, batchEnd int64) e
 	defer cancel()
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf(msg.DashboardSQLiteBeginCompactTxFailedFmt, err)
+		return fmt.Errorf(msg.DashboardSQLiteBeginTxFailedFmt, "压缩", err)
 	}
 	committed := false
 	defer func() {
@@ -994,7 +937,7 @@ ON CONFLICT(device_id, bucket_ts) DO UPDATE SET
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf(msg.DashboardSQLiteCommitCompactTxFailedFmt, err)
+		return fmt.Errorf(msg.DashboardSQLiteCommitTxFailedFmt, "压缩", err)
 	}
 	committed = true
 	return nil
@@ -1029,18 +972,11 @@ func dashboardSQLiteDeviceKind(kind string) int64 {
 	}
 }
 
-func normalizeSQLiteMaxDay(maxDay int) int {
-	if maxDay < 0 {
-		return defaultSQLiteMaxDay
+func normalizeSQLiteDay(value int, fallback int) int {
+	if value < 0 {
+		return fallback
 	}
-	return maxDay
-}
-
-func normalizeSQLiteCompactAfterDay(day int) int {
-	if day < 0 {
-		return defaultSQLiteCompactAfterDay
-	}
-	return day
+	return value
 }
 
 func normalizeSQLitePath(path string) string {

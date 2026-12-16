@@ -5,8 +5,6 @@ import (
 	"strings"
 )
 
-const ungroupedScopeLabel = "UNGROUPED"
-
 type instanceScopeMeta struct {
 	name  string
 	group string
@@ -20,7 +18,7 @@ func collectInstanceScopeMetaLocked() ([]instanceScopeMeta, int, int) {
 		name := strings.TrimSpace(cfg.CurrentConfig.Instances[i].Name)
 		groupName := strings.TrimSpace(cfg.CurrentConfig.Instances[i].Group)
 		if groupName == "" {
-			groupName = ungroupedScopeLabel
+			groupName = cfg.UngroupedGroupLabel
 		}
 		if name != "" {
 			instances = append(instances, instanceScopeMeta{name: name, group: groupName})

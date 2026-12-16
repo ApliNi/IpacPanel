@@ -1,6 +1,6 @@
 import { applyWebTitle, mainModalOverlay, state } from '../ui.js';
 import { abortControllerUpdateUpload, completeControllerUpdateUpload, initControllerUpdateUpload, uploadControllerUpdateChunk } from '../api/controllerUpdate.js';
-import { clearTimer, formatFileSize, getUploadErrorText, withActionsDisabled } from '../utils/utils.js';
+import { clearTimer, closeAnimatedModal, delay, formatFileSize, getUploadErrorText, openAnimatedModal, withActionsDisabled } from '../utils/utils.js';
 import { fetchSettings, restartController, stopDaemon, updateSettings } from '../api/settings.js';
 import { InputValidation } from '../utils/inputValidation.js';
 import { showAlert, showConfirm } from './dialog.js';
@@ -1100,12 +1100,7 @@ const stageControllerUpdateFile = (file) => {
 
 const closeModal = () => {
 	if (panelSettingsState.locked) return;
-	dom.modal.classList.remove('visible');
-	dom.modal.classList.add('closing');
-	panelSettingsState.closeTimer = setTimeout(() => {
-		dom.modal.classList.remove('closing');
-		dom.modal.style.display = 'none';
-	}, 240);
+	panelSettingsState.closeTimer = closeAnimatedModal(dom.modal, panelSettingsState.closeTimer, null, 240);
 };
 
 const updateProgress = (file, loaded, status = 'UPLOADING') => {
@@ -1121,7 +1116,6 @@ const updateProgress = (file, loaded, status = 'UPLOADING') => {
 	setUploadError('');
 };
 
-const waitUpdateUploadRetryDelay = () => new Promise(resolve => setTimeout(resolve, UPDATE_UPLOAD_RETRY_DELAY_MS));
 
 const uploadControllerUpdateChunkWithRetry = async (uploadId, index, chunk, onProgress, options = {}) => {
 	let lastError = null;
@@ -1137,7 +1131,7 @@ const uploadControllerUpdateChunkWithRetry = async (uploadId, index, chunk, onPr
 			if (attempt >= UPDATE_UPLOAD_RETRY_COUNT) {
 				break;
 			}
-			await waitUpdateUploadRetryDelay();
+			await delay(UPDATE_UPLOAD_RETRY_DELAY_MS);
 		}
 	}
 	throw lastError || new Error(`分块 ${index} 上传失败`);
@@ -1349,9 +1343,7 @@ export const bootPanelSettingsModal = () => {
 
 			userTab?.syncUserTabVisibility?.(isAdmin);
 
-			dom.modal.style.display = 'flex';
-			dom.modal.classList.remove('closing');
-			requestAnimationFrame(() => dom.modal.classList.add('visible'));
+			openAnimatedModal(dom.modal);
 			renderStatus({ clearSelectedFile: true });
 
 			if (!isAdmin) {

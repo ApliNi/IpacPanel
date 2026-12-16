@@ -45,42 +45,6 @@ func batchFailureReason(err error) string {
 	}
 }
 
-func ensurePathComponentsWithinRoot(rootPath string, targetPath string, includeLeaf bool) error {
-	return instancefs.EnsurePathComponentsWithinRoot(rootPath, targetPath, includeLeaf)
-}
-
-func ensureResolvedPathWithinInstanceRoot(sp *process.InstanceProcess, targetPath string) error {
-	return instancefs.EnsureResolvedPathWithinInstanceRoot(sp, targetPath)
-}
-
-func ensureNewPathWithinInstanceRoot(sp *process.InstanceProcess, targetPath string) error {
-	return instancefs.EnsureNewPathWithinInstanceRoot(sp, targetPath)
-}
-
-func ensureCreatedPathWithinInstanceRoot(sp *process.InstanceProcess, targetPath string) error {
-	return ensureResolvedPathWithinInstanceRoot(sp, targetPath)
-}
-
-func resolveInstanceFilePath(sp *process.InstanceProcess, relativePath string) (string, string, error) {
-	return instancefs.ResolveInstanceFilePath(sp, relativePath)
-}
-
-func ensureDirectoryWithinRoot(rootPath string, dirPath string) error {
-	return instancefs.EnsureDirectoryWithinRoot(rootPath, dirPath)
-}
-
-func copyFileAtomicWithinRoot(rootPath string, srcPath string, dstPath string, mode os.FileMode, overwrite bool) error {
-	return instancefs.CopyFileAtomicWithinRoot(rootPath, srcPath, dstPath, mode, overwrite)
-}
-
-func copyFileAtomicWithinRootContext(ctx context.Context, rootPath string, srcPath string, dstPath string, mode os.FileMode, overwrite bool) error {
-	return instancefs.CopyFileAtomicWithinRootContext(ctx, rootPath, srcPath, dstPath, mode, overwrite)
-}
-
-func writeFileAtomicWithinRoot(rootPath string, targetPath string, data []byte, overwrite bool, mode os.FileMode) error {
-	return instancefs.WriteFileAtomicWithinRoot(rootPath, targetPath, data, overwrite, mode)
-}
-
 func writeNewFileAtomic(sp *process.InstanceProcess, targetPath string, data []byte, overwrite bool, mode os.FileMode) error {
 	targetPath = strings.TrimSpace(targetPath)
 	if targetPath == "" {
@@ -93,31 +57,7 @@ func writeNewFileAtomic(sp *process.InstanceProcess, targetPath string, data []b
 	if err := instancefs.EnsureNewPathWithinInstanceRoot(sp, targetPath); err != nil {
 		return err
 	}
-	return writeFileAtomicWithinRoot(rootPath, targetPath, data, overwrite, mode)
-}
-
-func writeFileAtomic(rootPath string, path string, data []byte, mode os.FileMode) error {
-	return writeFileAtomicWithinRoot(rootPath, path, data, true, mode)
-}
-
-func removeFileWithinRoot(rootPath string, targetPath string) error {
-	return instancefs.RemoveFileWithinRoot(rootPath, targetPath)
-}
-
-func removeEmptyDirectoryWithinRoot(rootPath string, targetPath string) error {
-	return instancefs.RemoveEmptyDirectoryWithinRoot(rootPath, targetPath)
-}
-
-func newInstanceFS(sp *process.InstanceProcess) (*instancefs.InstanceFS, error) {
-	return instancefs.NewFromProcess(sp)
-}
-
-func ensureFileName(name string) (string, error) {
-	return instancefs.EnsureFileName(name)
-}
-
-func renameFileOnlyWithinRoot(rootPath string, srcPath string, dstPath string, overwrite bool) error {
-	return instancefs.RenameFileOnlyWithinRoot(rootPath, srcPath, dstPath, overwrite)
+	return instancefs.WriteFileAtomicWithinRoot(rootPath, targetPath, data, overwrite, mode)
 }
 
 type moveFileCopiedRemoveSourceError struct {
@@ -135,20 +75,20 @@ func (err *moveFileCopiedRemoveSourceError) Unwrap() error {
 }
 
 func moveFileWithinRoot(ctx context.Context, rootPath string, srcPath string, dstPath string, mode os.FileMode, overwrite bool) error {
-	if err := renameFileOnlyWithinRoot(rootPath, srcPath, dstPath, overwrite); err != nil {
+	if err := instancefs.RenameFileOnlyWithinRoot(rootPath, srcPath, dstPath, overwrite); err != nil {
 		if !compat.IsCrossDeviceRenameError(err) {
 			return err
 		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := copyFileAtomicWithinRootContext(ctx, rootPath, srcPath, dstPath, mode, overwrite); err != nil {
+		if err := instancefs.CopyFileAtomicWithinRootContext(ctx, rootPath, srcPath, dstPath, mode, overwrite); err != nil {
 			return err
 		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := removeFileWithinRoot(rootPath, srcPath); err != nil {
+		if err := instancefs.RemoveFileWithinRoot(rootPath, srcPath); err != nil {
 			return &moveFileCopiedRemoveSourceError{SrcPath: srcPath, DstPath: dstPath, Err: err}
 		}
 	}
@@ -227,19 +167,14 @@ type fileSaveRequest struct {
 	Content  string `json:"content"`
 }
 
-type fileBatchRule struct {
-	Path  string `json:"path"`
-	IsDir bool   `json:"is_dir"`
-}
-
 type fileBatchActionRequest struct {
-	Instance      string          `json:"instance"`
-	Action        string          `json:"action"`
-	DestDir       string          `json:"dest_dir"`
-	Overwrite     bool            `json:"overwrite"`
-	CopyDuplicate bool            `json:"copy_duplicate"`
-	Include       []fileBatchRule `json:"include"`
-	Exclude       []fileBatchRule `json:"exclude"`
+	Instance      string                `json:"instance"`
+	Action        string                `json:"action"`
+	DestDir       string                `json:"dest_dir"`
+	Overwrite     bool                  `json:"overwrite"`
+	CopyDuplicate bool                  `json:"copy_duplicate"`
+	Include       []instancefs.FileRule `json:"include"`
+	Exclude       []instancefs.FileRule `json:"exclude"`
 }
 
 type fileExtractRequest struct {
@@ -505,34 +440,29 @@ func scanFileListPage(targetPath string, page int, query string, pageSize int) (
 	return filteredItems, totalCount, totalPages, clampedPage, nil
 }
 
-func buildFileListResponse(sp *process.InstanceProcess, relativePath string, page int, query string) (*fileListResponse, error) {
-	rootPath, normalizedPath, err := instancefs.ResolveInstanceFilePath(sp, relativePath)
-	return buildFileListResponseFromResolvedPath(sp, rootPath, normalizedPath, page, query, err)
-}
-
 func buildFileListJumpResponse(sp *process.InstanceProcess, requestedPath string, page int, query string) (*fileListResponse, error) {
 	rootPath, normalizedPath, err := instancefs.ResolveFileListJumpPath(sp, requestedPath)
-	return buildFileListResponseFromResolvedPath(sp, rootPath, normalizedPath, page, query, err)
+	if err != nil {
+		return nil, err
+	}
+	return buildResolvedFileListResponse(sp, rootPath, normalizedPath, page, query)
 }
 
-func buildFileListResponseFromResolvedPath(sp *process.InstanceProcess, rootPath string, normalizedPath string, page int, query string, resolveErr error) (*fileListResponse, error) {
-	if resolveErr != nil {
-		return nil, resolveErr
+func buildFileListResponse(sp *process.InstanceProcess, relativePath string, page int, query string) (*fileListResponse, error) {
+	rootPath, normalizedPath, err := instancefs.ResolveInstanceFilePath(sp, relativePath)
+	if err != nil {
+		return nil, err
 	}
+	return buildResolvedFileListResponse(sp, rootPath, normalizedPath, page, query)
+}
 
+func buildResolvedFileListResponse(sp *process.InstanceProcess, rootPath string, normalizedPath string, page int, query string) (*fileListResponse, error) {
 	rootPath = filepath.Clean(rootPath)
 	normalizedPath = instancefs.NormalizeRelativeFilePath(normalizedPath)
 	targetPath := rootPath
 	if normalizedPath != "" {
 		targetPath = filepath.Join(rootPath, filepath.FromSlash(normalizedPath))
 	}
-
-	return buildFileListResponseFromTargetPath(sp, targetPath, normalizedPath, page, query)
-}
-
-func buildFileListResponseFromTargetPath(sp *process.InstanceProcess, targetPath string, normalizedPath string, page int, query string) (*fileListResponse, error) {
-	targetPath = filepath.Clean(targetPath)
-	normalizedPath = instancefs.NormalizeRelativeFilePath(normalizedPath)
 
 	if err := instancefs.EnsureResolvedPathWithinInstanceRoot(sp, targetPath); err != nil {
 		return nil, err
@@ -545,9 +475,6 @@ func buildFileListResponseFromTargetPath(sp *process.InstanceProcess, targetPath
 		return nil, errors.New(msg.PathNotDirectory)
 	}
 
-	if err := instancefs.EnsureResolvedPathWithinInstanceRoot(sp, targetPath); err != nil {
-		return nil, err
-	}
 	items, totalCount, totalPages, page, err := scanFileListPage(targetPath, page, query, fileListPageSize)
 	if err != nil {
 		return nil, err

@@ -4,7 +4,6 @@ import (
 	cfg "IpacPanel/controller/src/config"
 	"IpacPanel/controller/src/logbuf"
 	"IpacPanel/controller/src/msg"
-	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -12,7 +11,6 @@ import (
 	"sync"
 
 	"github.com/go-co-op/gocron/v2"
-	"github.com/gorilla/websocket"
 )
 
 type instanceTaskScheduler struct {
@@ -24,8 +22,6 @@ type instanceTaskScheduler struct {
 	Requested  map[string]uint64
 	Completed  map[string]uint64
 	Stopping   bool
-	Ctx        context.Context
-	Cancel     context.CancelFunc
 }
 
 var (
@@ -40,14 +36,12 @@ func getTaskScheduler() *instanceTaskScheduler {
 	return ts
 }
 
-func initTaskScheduler() {
+func InitTaskScheduler() {
 	taskSchedulerMu.Lock()
 	defer taskSchedulerMu.Unlock()
 	if taskScheduler != nil {
 		return
 	}
-
-	ctx, cancel := context.WithCancel(context.Background())
 
 	s, err := gocron.NewScheduler()
 	if err != nil {
@@ -60,15 +54,13 @@ func initTaskScheduler() {
 		Rebuilding: make(map[string]bool),
 		Requested:  make(map[string]uint64),
 		Completed:  make(map[string]uint64),
-		Ctx:        ctx,
-		Cancel:     cancel,
 	}
 	taskScheduler.Cond = sync.NewCond(&taskScheduler.Mu)
 
 	s.Start()
 }
 
-func stopTaskScheduler() {
+func StopTaskScheduler() {
 	taskSchedulerMu.Lock()
 	ts := taskScheduler
 	taskScheduler = nil
@@ -92,13 +84,9 @@ func stopTaskScheduler() {
 
 	// Shut down the scheduler and wait for running jobs to finish.
 	_ = ts.Scheduler.Shutdown()
-
-	if ts.Cancel != nil {
-		ts.Cancel()
-	}
 }
 
-func disconnectAllInstanceClients() {
+func DisconnectAllInstanceClients() {
 	cfg.ManagerMu.RLock()
 	processes := make([]*InstanceProcess, 0, len(InstanceProcesses))
 	for _, sp := range InstanceProcesses {
@@ -173,13 +161,13 @@ func deleteInstanceTaskJobsLocked(ts *instanceTaskScheduler, instanceName string
 	return errs
 }
 
-func rebuildAllInstanceTasksLocked() {
-	if err := rebuildAllInstanceTasks(); err != nil {
+func RebuildAllInstanceTasksLocked() {
+	if err := RebuildAllInstanceTasks(); err != nil {
 		log.Printf(msg.RebuildInstanceScheduledTasksFailedLogFmt, msg.RebuildAllInstanceTasks, err)
 	}
 }
 
-func rebuildAllInstanceTasks() error {
+func RebuildAllInstanceTasks() error {
 	if getTaskScheduler() == nil {
 		return fmt.Errorf(msg.SchedulerNotInitialized)
 	}
@@ -190,7 +178,7 @@ func rebuildAllInstanceTasks() error {
 			continue
 		}
 		instanceName := sp.InstanceSnapshot().Name
-		if err := rebuildInstanceTasks(instanceName); err != nil {
+		if err := RebuildInstanceTasks(instanceName); err != nil {
 			log.Printf(msg.RebuildInstanceScheduledTasksFailedLogFmt, instanceName, err)
 			errs = append(errs, fmt.Errorf("%s: %w", instanceName, err))
 		}
@@ -198,7 +186,7 @@ func rebuildAllInstanceTasks() error {
 	return errors.Join(errs...)
 }
 
-func rebuildInstanceTasks(instanceName string) error {
+func RebuildInstanceTasks(instanceName string) error {
 	ts := getTaskScheduler()
 	if ts == nil {
 		return fmt.Errorf(msg.SchedulerNotInitialized)
@@ -255,8 +243,7 @@ func rebuildInstanceTasks(instanceName string) error {
 					_ = logbuf.EmitInstance(logbuf.LevelWarn, instanceName, fmt.Sprintf(msg.ParseScheduledTaskFailedFmt, name, err))
 					limit := cfg.GetHistoryLimit() * 1024
 					sp.Mu.Lock()
-					terminalMsg := BuildWarningTerminalSystemMessage(fmt.Sprintf(msg.ParseScheduledTaskFailedFmt, name, err))
-					sp.appendAndBroadcastLocked(websocket.BinaryMessage, terminalMsg, limit)
+					sp.AppendAndBroadcastWarningSystemMessageLocked(fmt.Sprintf(msg.ParseScheduledTaskFailedFmt, name, err), limit)
 					sp.Mu.Unlock()
 					continue
 				}
@@ -283,8 +270,7 @@ func rebuildInstanceTasks(instanceName string) error {
 					_ = logbuf.EmitInstance(logbuf.LevelWarn, instanceName, fmt.Sprintf(msg.RegisterScheduledTaskFailedFmt, name, err))
 					limit := cfg.GetHistoryLimit() * 1024
 					sp.Mu.Lock()
-					terminalMsg := BuildWarningTerminalSystemMessage(fmt.Sprintf(msg.RegisterScheduledTaskFailedFmt, name, err))
-					sp.appendAndBroadcastLocked(websocket.BinaryMessage, terminalMsg, limit)
+					sp.AppendAndBroadcastWarningSystemMessageLocked(fmt.Sprintf(msg.RegisterScheduledTaskFailedFmt, name, err), limit)
 					sp.Mu.Unlock()
 					continue
 				}
@@ -332,8 +318,7 @@ func executeTask(sp *InstanceProcess, taskName string, action string, command st
 	limit := cfg.GetHistoryLimit() * 1024
 	sp.Mu.Lock()
 	if sp.Updating {
-		terminalMsg := BuildWarningTerminalSystemMessage(fmt.Sprintf(msg.ScheduledTaskSkippedUpdatingFmt, taskName))
-		sp.appendAndBroadcastLocked(websocket.BinaryMessage, terminalMsg, limit)
+		sp.AppendAndBroadcastWarningSystemMessageLocked(fmt.Sprintf(msg.ScheduledTaskSkippedUpdatingFmt, taskName), limit)
 		sp.Mu.Unlock()
 		return
 	}
@@ -344,74 +329,60 @@ func executeTask(sp *InstanceProcess, taskName string, action string, command st
 	case "start":
 		if err := sp.StartWithCommand(command); err != nil {
 			sp.Mu.Lock()
-			terminalMsg := BuildWarningTerminalSystemMessage(fmt.Sprintf(msg.ScheduledTaskStartFailedFmt, taskName, err))
-			sp.appendAndBroadcastLocked(websocket.BinaryMessage, terminalMsg, limit)
+			sp.AppendAndBroadcastWarningSystemMessageLocked(fmt.Sprintf(msg.ScheduledTaskStartFailedFmt, taskName, err), limit)
 			sp.Mu.Unlock()
 		}
 	case "stop":
 		sp.Stop(useKillStop)
 	case "restart":
 		if strictRestart {
-			writeStrictRestartTaskResult(sp, taskName, sp.RequestStrictRestartWithKillStopAndCommand(useKillStop, command), limit)
+			writeRestartTaskResult(sp, taskName, sp.RequestStrictRestartWithKillStopAndCommand(useKillStop, command), limit, true)
 			return
 		}
-		writeRestartTaskResult(sp, taskName, sp.RequestRestartWithKillStopAndCommand(useKillStop, command), limit)
+		writeRestartTaskResult(sp, taskName, sp.RequestRestartWithKillStopAndCommand(useKillStop, command), limit, false)
 	case "command":
 		if err := sp.SendCommand(command); err != nil {
 			sp.Mu.Lock()
-			terminalMsg := BuildWarningTerminalSystemMessage(fmt.Sprintf(msg.ScheduledTaskSendCommandFailedFmt, taskName, err))
-			sp.appendAndBroadcastLocked(websocket.BinaryMessage, terminalMsg, limit)
+			sp.AppendAndBroadcastWarningSystemMessageLocked(fmt.Sprintf(msg.ScheduledTaskSendCommandFailedFmt, taskName, err), limit)
 			sp.Mu.Unlock()
 		}
 	default:
 		log.Printf(msg.UnknownScheduledTaskActionLogFmt, instanceName, taskName, action)
 		sp.Mu.Lock()
-		terminalMsg := BuildWarningTerminalSystemMessage(fmt.Sprintf(msg.ScheduledTaskActionInvalidFmt, taskName, action))
-		sp.appendAndBroadcastLocked(websocket.BinaryMessage, terminalMsg, limit)
+		sp.AppendAndBroadcastWarningSystemMessageLocked(fmt.Sprintf(msg.ScheduledTaskActionInvalidFmt, taskName, action), limit)
 		sp.Mu.Unlock()
 	}
 }
 
-func writeStrictRestartTaskResult(sp *InstanceProcess, taskName string, result RestartRequestResult, limit int) {
-	if result.IsAccepted() {
+func writeRestartTaskResult(sp *InstanceProcess, taskName string, result RestartRequestResult, limit int, strict bool) {
+	if strict {
+		if result.IsAccepted() {
+			return
+		}
+	} else if result.IsAllowed() {
 		return
 	}
 	text := ""
-	switch result {
-	case RestartRequestNoopStarting:
-		text = fmt.Sprintf(msg.ScheduledTaskStrictRestartSkippedStartingFmt, taskName)
-	case RestartRequestNoopAlreadyRestarting:
-		text = fmt.Sprintf(msg.ScheduledTaskStrictRestartSkippedRestartingFmt, taskName)
-	case RestartRequestSkippedStopped:
-		text = fmt.Sprintf(msg.ScheduledTaskStrictRestartSkippedStoppedFmt, taskName)
-	case RestartRequestRejectedDeleting:
-		text = fmt.Sprintf(msg.ScheduledTaskStrictRestartRejectedDeletingFmt, taskName)
-	default:
-		text = fmt.Sprintf(msg.ScheduledTaskActionInvalidFmt, taskName, "restart")
+	if strict {
+		switch result {
+		case RestartRequestNoopStarting:
+			text = fmt.Sprintf(msg.ScheduledTaskStrictRestartSkippedStartingFmt, taskName)
+		case RestartRequestNoopAlreadyRestarting:
+			text = fmt.Sprintf(msg.ScheduledTaskStrictRestartSkippedRestartingFmt, taskName)
+		case RestartRequestSkippedStopped:
+			text = fmt.Sprintf(msg.ScheduledTaskStrictRestartSkippedStoppedFmt, taskName)
+		case RestartRequestRejectedDeleting:
+			text = fmt.Sprintf(msg.ScheduledTaskStrictRestartRejectedDeletingFmt, taskName)
+		default:
+			text = fmt.Sprintf(msg.ScheduledTaskActionInvalidFmt, taskName, "restart")
+		}
+	} else {
+		text = fmt.Sprintf(msg.ScheduledTaskRestartRejectedFmt, taskName)
+		if result == RestartRequestRejectedDeleting {
+			text = fmt.Sprintf(msg.ScheduledTaskRestartRejectedDeletingFmt, taskName)
+		}
 	}
 	sp.Mu.Lock()
-	terminalMsg := BuildWarningTerminalSystemMessage(text)
-	sp.appendAndBroadcastLocked(websocket.BinaryMessage, terminalMsg, limit)
+	sp.AppendAndBroadcastWarningSystemMessageLocked(text, limit)
 	sp.Mu.Unlock()
 }
-
-func writeRestartTaskResult(sp *InstanceProcess, taskName string, result RestartRequestResult, limit int) {
-	if result.IsAllowed() {
-		return
-	}
-	text := fmt.Sprintf(msg.ScheduledTaskRestartRejectedFmt, taskName)
-	if result == RestartRequestRejectedDeleting {
-		text = fmt.Sprintf(msg.ScheduledTaskRestartRejectedDeletingFmt, taskName)
-	}
-	sp.Mu.Lock()
-	terminalMsg := BuildWarningTerminalSystemMessage(text)
-	sp.appendAndBroadcastLocked(websocket.BinaryMessage, terminalMsg, limit)
-	sp.Mu.Unlock()
-}
-
-func InitTaskScheduler()                             { initTaskScheduler() }
-func StopTaskScheduler()                             { stopTaskScheduler() }
-func DisconnectAllInstanceClients()                  { disconnectAllInstanceClients() }
-func RebuildAllInstanceTasksLocked()                 { rebuildAllInstanceTasksLocked() }
-func RebuildAllInstanceTasks() error                 { return rebuildAllInstanceTasks() }
-func RebuildInstanceTasks(instanceName string) error { return rebuildInstanceTasks(instanceName) }

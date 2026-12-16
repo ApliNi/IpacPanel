@@ -27,6 +27,7 @@ import (
 	process "IpacPanel/controller/src/process"
 	web "IpacPanel/controller/src/web"
 	api "IpacPanel/controller/src/web/api"
+	authz "IpacPanel/controller/src/web/authz"
 )
 
 // versionedPublicPathPattern 匹配以当前版本号开头的静态资源路径, 如 /v0.0.9/src/ui.js.
@@ -197,7 +198,7 @@ func serveIndexHTMLWithVersion(w http.ResponseWriter, r *http.Request, publicFS 
 
 func withForceHTTPS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if web.IsExternalHTTPS(r) {
+		if authz.IsExternalHTTPS(r) {
 			next.ServeHTTP(w, r)
 			return
 		}

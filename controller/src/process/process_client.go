@@ -85,9 +85,9 @@ func buildPlainTerminalInputEcho(data []byte) []byte {
 }
 
 type wsOutMessage struct {
-	Type                     int
-	Data                     []byte
-	SkipTerminalFlush        bool
+	Type              int
+	Data              []byte
+	SkipTerminalFlush bool
 }
 
 type TerminalInitialMessage struct {
@@ -256,35 +256,11 @@ func (client *WSClient) flushTerminalHistory() error {
 	return nil
 }
 
-func (client *WSClient) Enqueue(messageType int, data []byte) bool {
+func (client *WSClient) Enqueue(msg wsOutMessage) bool {
 	if client == nil {
 		return false
 	}
-	if messageType == websocket.BinaryMessage {
-		if !client.TerminalReady.Load() {
-			return true
-		}
-	}
-	client.startWriter()
-	if client.Send == nil {
-		return false
-	}
-	select {
-	case <-client.Done:
-		return false
-	case client.Send <- wsOutMessage{Type: messageType, Data: data}:
-		return true
-	default:
-		_ = client.closeTransportOnly()
-		return false
-	}
-}
-
-func (client *WSClient) EnqueueTerminalLive(data []byte) bool {
-	if client == nil {
-		return false
-	}
-	if !client.TerminalReady.Load() {
+	if msg.Type == websocket.BinaryMessage && !client.TerminalReady.Load() {
 		return true
 	}
 	client.startWriter()
@@ -294,7 +270,7 @@ func (client *WSClient) EnqueueTerminalLive(data []byte) bool {
 	select {
 	case <-client.Done:
 		return false
-	case client.Send <- wsOutMessage{Type: websocket.BinaryMessage, Data: data, SkipTerminalFlush: true}:
+	case client.Send <- msg:
 		return true
 	default:
 		_ = client.closeTransportOnly()
@@ -359,7 +335,7 @@ func (sp *InstanceProcess) writeClientsLocked(messageType int, data []byte) {
 			delete(sp.Clients, client)
 			continue
 		}
-		if !client.Enqueue(messageType, data) {
+		if !client.Enqueue(wsOutMessage{Type: messageType, Data: data}) {
 			delete(sp.Clients, client)
 		}
 	}
@@ -371,7 +347,7 @@ func (sp *InstanceProcess) writeTerminalLiveClientsLocked(data []byte) {
 			delete(sp.Clients, client)
 			continue
 		}
-		if !client.EnqueueTerminalLive(data) {
+		if !client.Enqueue(wsOutMessage{Type: websocket.BinaryMessage, Data: data, SkipTerminalFlush: true}) {
 			delete(sp.Clients, client)
 		}
 	}

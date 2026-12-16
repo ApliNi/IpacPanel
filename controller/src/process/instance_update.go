@@ -1,8 +1,8 @@
 package process
 
 import (
-	daemoncompat "IpacPanel/daemon/compat"
 	"IpacPanel/controller/src/msg"
+	daemoncompat "IpacPanel/daemon/compat"
 
 	"errors"
 	"fmt"

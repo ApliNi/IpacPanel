@@ -124,7 +124,7 @@ func HandleApiSettingsGet(w http.ResponseWriter, r *http.Request) {
 
 func HandleApiSettingsUpdate(w http.ResponseWriter, r *http.Request) {
 	var req settingsUpdateRequest
-	if !web.DecodeJSONBody(w, r, &req) {
+	if !web.DecodeJSONBody(w, r, &req, 0) {
 		return
 	}
 	cfg.ConfigTxnMu.Lock()
@@ -229,18 +229,14 @@ func HandleApiSettingsUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	savedCfg.Pow = cfg.NormalizePowConfig(savedCfg.Pow)
-	if err := cfg.ValidatePowConfig(savedCfg.Pow); err != nil {
-		web.WriteAPIError(w, http.StatusBadRequest, err.Error(), err)
-		return
-	}
 	debug := savedCfg.Debug
 	metricsConfig := savedCfg.Metrics
 
 	plan := cfg.MutationPlan{NextCfg: savedCfg}
-	plan.AddRequiredPostCommit(msg.SyncDebugModePostCommit, func() error {
+	plan.AddPostCommit(msg.SyncDebugModePostCommit, func() error {
 		return process.SetDaemonDebug(debug)
 	})
-	plan.AddRequiredPostCommit(msg.SyncDashboardMetricsPostCommit, func() error {
+	plan.AddPostCommit(msg.SyncDashboardMetricsPostCommit, func() error {
 		if dashboardCollector == nil {
 			return nil
 		}
@@ -248,22 +244,12 @@ func HandleApiSettingsUpdate(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if taskTimezoneChanged {
-		plan.AddRequiredPostCommit(msg.RebuildAllInstanceTasks, func() error {
+		plan.AddPostCommit(msg.RebuildAllInstanceTasks, func() error {
 			return process.RebuildAllInstanceTasks()
 		})
 	}
-	plan.Publish = func() {
-		cfg.ManagerMu.Lock()
-		cfg.CurrentConfig = savedCfg
-		cfg.ManagerMu.Unlock()
-	}
-	if err := cfg.CommitMutationPlan(plan); err != nil {
-		web.WriteAPIError(w, http.StatusInternalServerError, msg.SaveConfigFailed, err)
-		return
-	}
-	result := cfg.RunMutationPostCommit(plan)
-	if err := result.Error(); err != nil {
-		writeMutationRuntimeSyncError(w, http.StatusInternalServerError, msg.ConfigSavedRuntimeSyncFailed, result)
+	plan.Publish = cfg.PublishCurrentConfig(savedCfg)
+	if !commitAndReport(w, plan) {
 		return
 	}
 

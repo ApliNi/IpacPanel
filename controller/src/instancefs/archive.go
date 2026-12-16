@@ -8,13 +8,14 @@ import (
 	"strings"
 )
 
-type ArchiveRule struct {
-	Path  string
-	IsDir bool
+// FileRule 描述一个已解析到实例根内绝对路径的文件规则.
+type FileRule struct {
+	Path  string `json:"path"`
+	IsDir bool   `json:"is_dir"`
 }
 
-func (fs *InstanceFS) ResolveArchiveRules(rules []ArchiveRule, requireExisting bool) ([]ArchiveRule, error) {
-	resolved := make([]ArchiveRule, 0, len(rules))
+func (fs *InstanceFS) ResolveArchiveRules(rules []FileRule, requireExisting bool) ([]FileRule, error) {
+	resolved := make([]FileRule, 0, len(rules))
 	for _, rule := range rules {
 		safePath, err := fs.ResolveRequired(rule.Path)
 		if err != nil {
@@ -32,10 +33,10 @@ func (fs *InstanceFS) ResolveArchiveRules(rules []ArchiveRule, requireExisting b
 			if info.Mode()&os.ModeSymlink != 0 {
 				continue
 			}
-			if err := fs.ensureResolvedPathWithinRoot(absPath); err != nil {
+			if err := fs.ensureWithinRoot(absPath, false); err != nil {
 				return nil, err
 			}
-			resolved = append(resolved, ArchiveRule{Path: filepath.Clean(absPath), IsDir: info.IsDir()})
+			resolved = append(resolved, FileRule{Path: filepath.Clean(absPath), IsDir: info.IsDir()})
 			continue
 		}
 		cleanRoot := filepath.Clean(fs.rootPath)
@@ -43,12 +44,12 @@ func (fs *InstanceFS) ResolveArchiveRules(rules []ArchiveRule, requireExisting b
 		if !IsPathWithinRoot(cleanRoot, cleanPath) {
 			return nil, ErrPathOutsideInstanceRoot
 		}
-		resolved = append(resolved, ArchiveRule{Path: cleanPath, IsDir: rule.IsDir})
+		resolved = append(resolved, FileRule{Path: cleanPath, IsDir: rule.IsDir})
 	}
 	return resolved, nil
 }
 
-func (fs *InstanceFS) ResolveArchiveLayout(instanceName string, include []ArchiveRule) (string, string, error) {
+func (fs *InstanceFS) ResolveArchiveLayout(instanceName string, include []FileRule) (string, string, error) {
 	if len(include) == 0 {
 		return "", "", errors.New(msg.FilePathRequired)
 	}

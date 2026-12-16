@@ -25,11 +25,12 @@ func BeginSSE(w http.ResponseWriter) (*SSEWriter, bool) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("X-Accel-Buffering", "no")
-	sse, ok := NewSSEWriter(w)
+	flusher, ok := w.(http.Flusher)
 	if !ok {
 		WriteAPIError(w, http.StatusInternalServerError, msg.StreamingUnsupported, fmt.Errorf(msg.ResponseWriterFlusherUnsupported))
 		return nil, false
 	}
+	sse := &SSEWriter{w: w, flusher: flusher}
 	if err := sse.SendComment(); err != nil {
 		MarkAPIError(w, http.StatusInternalServerError, msg.SSEWriteFailed, err)
 		return nil, false
@@ -37,12 +38,19 @@ func BeginSSE(w http.ResponseWriter) (*SSEWriter, bool) {
 	return sse, true
 }
 
-func NewSSEWriter(w http.ResponseWriter) (*SSEWriter, bool) {
-	flusher, ok := w.(http.Flusher)
+func BeginSSELimited(w http.ResponseWriter, r *http.Request) (*SSEWriter, func(), bool) {
+	release, ok := AcquireSSESlot(r)
 	if !ok {
-		return nil, false
+		WriteAPIError(w, http.StatusTooManyRequests, msg.TooManyStreams, nil)
+		return nil, nil, false
 	}
-	return &SSEWriter{w: w, flusher: flusher}, true
+	sse, ok := BeginSSE(w)
+	if !ok {
+		release()
+		return nil, nil, false
+	}
+	LogWebAccess(w, r, http.StatusOK)
+	return sse, release, true
 }
 
 func (s *SSEWriter) SendEvent(eventName string, payload interface{}) error {

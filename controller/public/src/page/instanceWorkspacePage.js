@@ -1,5 +1,5 @@
 import { mainModalOverlay, state } from "../ui.js";
-import { clearTimer, closeAnimatedModal, normalizeSingleLineText, openAnimatedModal, withActionsDisabled } from '../utils/utils.js';
+import { clearTimer, closeAnimatedModal, hidePage, normalizeSingleLineText, openAnimatedModal, showPage, withActionsDisabled } from '../utils/utils.js';
 import { createInstance, deleteInstance, fetchInstance, updateInstance } from '../api/instance.js';
 import { bootTerminalWorkspace } from '../module/terminal.js';
 import { bootFileEditorModal } from '../module/fileEditorModal.js';
@@ -24,8 +24,6 @@ import {
 import {
 	applyInstanceModalPageState,
 	bindInstanceModalViewEvents,
-	closeInstanceHelpModal,
-	openInstanceHelpModal,
 } from '../module/instanceModalView.js';
 
 mainModalOverlay.insertAdjacentHTML('beforeend', /*html*/`
@@ -783,11 +781,14 @@ const normalizeInstancePathForCompare = (path) => {
 };
 
 const openInstanceTasksHelpModal = () => {
-	openInstanceHelpModal(dom.instanceTasksHelpModal);
+	openAnimatedModal(dom.instanceTasksHelpModal);
 };
 
 const closeInstanceTasksHelpModal = () => {
-	pageState.modalCloseTimer = closeInstanceHelpModal(dom.instanceTasksHelpModal, pageState.modalCloseTimer, () => {
+	if (!dom.instanceTasksHelpModal || dom.instanceTasksHelpModal.style.display === 'none') {
+		return;
+	}
+	pageState.modalCloseTimer = closeAnimatedModal(dom.instanceTasksHelpModal, pageState.modalCloseTimer, () => {
 		pageState.modalCloseTimer = null;
 	});
 };
@@ -1012,27 +1013,25 @@ const handleInstanceModalSubmit = async (event) => {
 	});
 };
 
-const showPage = () => {
-    dom.section.classList.add('active');
+const openWorkspacePage = () => showPage(dom.section, () => {
 	dom.navSep.classList.remove('hidden');
 	dom.navCurrent.classList.remove('hidden');
 	dom.navFileSep.classList.remove('hidden');
 	dom.navFiles.classList.remove('hidden');
-    dom.navHome.classList.add('clickable');
+	dom.navHome.classList.add('clickable');
 	dom.navCurrent.classList.add('clickable');
 	dom.navFiles.classList.add('clickable');
-};
+});
 
-const hidePage = () => {
-    dom.section.classList.remove('active');
+const closeWorkspacePage = () => hidePage(dom.section, () => {
 	dom.navSep.classList.add('hidden');
 	dom.navCurrent.classList.add('hidden');
 	dom.navFileSep.classList.add('hidden');
 	dom.navFiles.classList.add('hidden');
-    dom.navHome.classList.remove('clickable');
+	dom.navHome.classList.remove('clickable');
 	dom.navCurrent.classList.remove('clickable');
 	dom.navFiles.classList.remove('clickable');
-};
+});
 
 const scrollTerminalPageToTop = () => {
 	dom.section.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -1150,8 +1149,8 @@ export const bootTerminalPage = (options = {}) => {
     });
     bindTerminalEvents();
 	return {
-        showPage,
-        hidePage,
+        showPage: openWorkspacePage,
+        hidePage: closeWorkspacePage,
         closeTerminalPage,
         hasUnsavedFileEditorChanges: () => fileEditorModal ? fileEditorModal.hasUnsavedChanges() : false,
 		tryLeaveCurrentContext: async () => fileEditorModal ? await fileEditorModal.tryClose() : true,

@@ -72,31 +72,6 @@ func (h *TerminalHistory) Append(data []byte, limit int) {
 	}
 }
 
-func (h *TerminalHistory) Reset(data []byte, limit int) {
-	originalLen := len(data)
-	h.start = 0
-	h.baseSeq = h.endSeq
-	h.endSeq += uint64(originalLen)
-	if originalLen == 0 || limit <= 0 {
-		h.buf = nil
-		return
-	}
-
-	if originalLen > limit {
-		drop := safeTerminalHistoryStart(data, originalLen-limit)
-		h.baseSeq = h.endSeq - uint64(originalLen-drop)
-		data = data[drop:]
-	}
-
-	capLimit := 2 * limit
-	if cap(h.buf) != capLimit {
-		h.buf = make([]byte, 0, capLimit)
-	} else {
-		h.buf = h.buf[:0]
-	}
-	h.buf = append(h.buf, data...)
-}
-
 func safeTerminalHistoryStart(data []byte, start int) int {
 	if start <= 0 {
 		return 0
@@ -187,29 +162,4 @@ func (h *TerminalHistory) ReadInto(dst []byte, seq uint64) (int, uint64, bool) {
 	}
 	copy(dst[:available], h.buf[h.start+offset:h.start+offset+available])
 	return available, seq + uint64(available), dropped
-}
-
-func (h *TerminalHistory) ReadFrom(seq uint64, maxBytes int) ([]byte, uint64, bool) {
-	if maxBytes <= 0 || seq >= h.endSeq {
-		return nil, seq, false
-	}
-	effectiveSeq := seq
-	if effectiveSeq < h.baseSeq {
-		effectiveSeq = h.baseSeq
-	}
-	offset := int(effectiveSeq - h.baseSeq)
-	activeLen := len(h.buf) - h.start
-	if offset < 0 || offset >= activeLen {
-		return nil, effectiveSeq, seq < h.baseSeq
-	}
-	available := activeLen - offset
-	if available > maxBytes {
-		available = maxBytes
-	}
-	payload := make([]byte, available)
-	n, nextSeq, dropped := h.ReadInto(payload, seq)
-	if n == 0 {
-		return nil, nextSeq, dropped
-	}
-	return payload[:n], nextSeq, dropped
 }

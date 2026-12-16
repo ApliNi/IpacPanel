@@ -12,7 +12,7 @@ import (
 )
 
 func isUngroupedLabel(input string) bool {
-	return strings.EqualFold(strings.TrimSpace(input), "UNGROUPED")
+	return strings.EqualFold(strings.TrimSpace(input), cfg.UngroupedGroupLabel)
 }
 
 type groupUpdateRequest struct {
@@ -22,7 +22,7 @@ type groupUpdateRequest struct {
 
 func HandleApiGroupUpdate(w http.ResponseWriter, r *http.Request) {
 	var req groupUpdateRequest
-	if !web.DecodeJSONBody(w, r, &req) {
+	if !web.DecodeJSONBody(w, r, &req, 0) {
 		return
 	}
 
@@ -111,10 +111,10 @@ func HandleApiGroupUpdate(w http.ResponseWriter, r *http.Request) {
 	oldLabel := fromKey
 	newLabel := to
 	if oldLabel == "" {
-		oldLabel = "UNGROUPED"
+		oldLabel = cfg.UngroupedGroupLabel
 	}
 	if newLabel == "" {
-		newLabel = "UNGROUPED"
+		newLabel = cfg.UngroupedGroupLabel
 	}
 
 	for i := range savedCfg.Auth {
@@ -147,7 +147,7 @@ func HandleApiGroupUpdate(w http.ResponseWriter, r *http.Request) {
 				replaced = append(replaced, newLabel)
 			}
 		}
-		u.AllowGroups = cleanStringList(replaced)
+		u.AllowGroups = cfg.CleanStringList(replaced)
 	}
 	cfg.ManagerMu.Unlock()
 

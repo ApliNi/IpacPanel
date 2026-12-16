@@ -23,6 +23,7 @@ type dashboardMetricCollector interface {
 var dashboardCollector dashboardMetricCollector
 
 const dashboardMaxPoints = 1000
+
 type dashboardBroadcastItem struct {
 	metadata   metrics.Metadata
 	sample     metrics.PublicSample
@@ -105,7 +106,6 @@ func (h *dashboardHub) run(stopCh chan struct{}) {
 		}
 	}
 }
-
 
 type dashboardStreamFilter struct {
 	NIC  string `json:"nic"`
@@ -199,28 +199,22 @@ func isPublicDashboardEnabled() bool {
 
 func HandleApiDashboardEvents(w http.ResponseWriter, r *http.Request) {
 	var req dashboardRequest
-	if !web.DecodeJSONBody(w, r, &req) {
+	if !web.DecodeJSONBody(w, r, &req, 0) {
 		return
 	}
 	// Guard owns optional authentication for dashboard events: invalid auth
 	// cookies are rejected before this handler, valid users are written to request
 	// context, and missing cookies may use the public-dashboard fallback.
-	authedUser, authed := authz.DefaultRuntime.CurrentAuthUser(r)
+	authedUser, authed := authz.CurrentAuthUser(r)
 	if !authed && !isPublicDashboardEnabled() {
 		web.WriteAPIError(w, http.StatusUnauthorized, msg.Unauthorized, nil)
 		return
 	}
-	release, ok := web.AcquireSSESlot(r)
+	sse, release, ok := web.BeginSSELimited(w, r)
 	if !ok {
-		web.WriteAPIError(w, http.StatusTooManyRequests, msg.TooManyStreams, nil)
 		return
 	}
 	defer release()
-	sse, ok := web.BeginSSE(w)
-	if !ok {
-		return
-	}
-	web.LogWebAccess(w, r, http.StatusOK)
 	if dashboardCollector == nil {
 		_ = sse.SendEvent("dashboard_error", dashboardErrorEvent{Error: msg.DashboardMetricsNotInitialized})
 		return
@@ -284,18 +278,13 @@ func HandleApiDashboardEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	keepaliveTicker := time.NewTicker(sseKeepaliveInterval)
-	defer keepaliveTicker.Stop()
+	defer startSSEKeepalive(sse, ctx, nil)()
 	subCh := globalDashboardHub.subscribe()
 	defer globalDashboardHub.unsubscribe(subCh)
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-keepaliveTicker.C:
-			if err := sse.SendComment(); err != nil {
-				return
-			}
 		case item, ok := <-subCh:
 			if !ok {
 				return
@@ -382,19 +371,10 @@ func buildDashboardStreamColumns(samples []metrics.PublicSample, baseTS int64) (
 		columns[i] = make([]int64, n)
 	}
 	for i := range samples {
-		sample := samples[i]
-		columns[0][i] = sample.Time.Unix() - baseTS
-		columns[1][i] = encodeDashboardCPU(sample.CPUPercent)
-		columns[2][i] = safeDashboardUint64(sample.MemoryUsedBytes)
-		columns[3][i] = safeDashboardUint64(sample.MemoryTotalBytes)
-		columns[4][i] = safeDashboardUint64(sample.SwapUsedBytes)
-		columns[5][i] = safeDashboardUint64(sample.SwapTotalBytes)
-		columns[6][i] = safeDashboardUint64(sample.NetworkRxBPS)
-		columns[7][i] = safeDashboardUint64(sample.NetworkTxBPS)
-		columns[8][i] = safeDashboardUint64(sample.DiskReadBPS)
-		columns[9][i] = safeDashboardUint64(sample.DiskWriteBPS)
-		columns[10][i] = safeDashboardUint64(sample.TCPConnectionCount)
-		columns[11][i] = safeDashboardUint64(sample.UDPConnectionCount)
+		encoded := encodeDashboardSample(samples[i], baseTS)
+		for j := range columns {
+			columns[j][i] = encoded[j]
+		}
 	}
 	return int64(n), baseTS, columns
 }
@@ -403,23 +383,16 @@ func buildDashboardScaleHints(samples []metrics.PublicSample) dashboardScaleHint
 	var hints dashboardScaleHints
 	for i := range samples {
 		sample := samples[i]
-		hints.MemoryTotalMax = maxInt64(hints.MemoryTotalMax, safeDashboardUint64(sample.MemoryTotalBytes))
-		hints.SwapTotalMax = maxInt64(hints.SwapTotalMax, safeDashboardUint64(sample.SwapTotalBytes))
-		hints.DiskBPSMax = maxInt64(hints.DiskBPSMax, safeDashboardUint64(sample.DiskReadBPS))
-		hints.DiskBPSMax = maxInt64(hints.DiskBPSMax, safeDashboardUint64(sample.DiskWriteBPS))
-		hints.NetworkBPSMax = maxInt64(hints.NetworkBPSMax, safeDashboardUint64(sample.NetworkRxBPS))
-		hints.NetworkBPSMax = maxInt64(hints.NetworkBPSMax, safeDashboardUint64(sample.NetworkTxBPS))
-		hints.ConnectionMax = maxInt64(hints.ConnectionMax, safeDashboardUint64(sample.TCPConnectionCount))
-		hints.ConnectionMax = maxInt64(hints.ConnectionMax, safeDashboardUint64(sample.UDPConnectionCount))
+		hints.MemoryTotalMax = max(hints.MemoryTotalMax, safeDashboardUint64(sample.MemoryTotalBytes))
+		hints.SwapTotalMax = max(hints.SwapTotalMax, safeDashboardUint64(sample.SwapTotalBytes))
+		hints.DiskBPSMax = max(hints.DiskBPSMax, safeDashboardUint64(sample.DiskReadBPS))
+		hints.DiskBPSMax = max(hints.DiskBPSMax, safeDashboardUint64(sample.DiskWriteBPS))
+		hints.NetworkBPSMax = max(hints.NetworkBPSMax, safeDashboardUint64(sample.NetworkRxBPS))
+		hints.NetworkBPSMax = max(hints.NetworkBPSMax, safeDashboardUint64(sample.NetworkTxBPS))
+		hints.ConnectionMax = max(hints.ConnectionMax, safeDashboardUint64(sample.TCPConnectionCount))
+		hints.ConnectionMax = max(hints.ConnectionMax, safeDashboardUint64(sample.UDPConnectionCount))
 	}
 	return hints
-}
-
-func maxInt64(a int64, b int64) int64 {
-	if b > a {
-		return b
-	}
-	return a
 }
 
 func lastPublicSampleUnix(sample *metrics.PublicSample) int64 {

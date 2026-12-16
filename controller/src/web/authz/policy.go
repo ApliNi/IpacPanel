@@ -37,7 +37,6 @@ type OriginMode string
 
 const (
 	OriginModeNone OriginMode = "none"
-	OriginModeSame OriginMode = "same_origin"
 	// OriginModeSameWhenPresent validates same-origin only when Origin is present;
 	// requests without Origin are allowed for compatibility.
 	OriginModeSameWhenPresent OriginMode = "same_origin_when_present"
@@ -79,7 +78,7 @@ func (p RoutePolicy) Validate() error {
 		return fmt.Errorf("%s: %s", msg.RouteCSRFPolicyInvalid, p.CSRF)
 	}
 	switch p.Origin {
-	case OriginModeNone, OriginModeSame, OriginModeSameWhenPresent, OriginModeWebSocket:
+	case OriginModeNone, OriginModeSameWhenPresent, OriginModeWebSocket:
 	default:
 		return fmt.Errorf("%s: %s", msg.RouteOriginPolicyInvalid, p.Origin)
 	}
@@ -136,7 +135,7 @@ type UserMarker func(w http.ResponseWriter, username string)
 
 type GuardConfig struct {
 	Policy         RoutePolicy
-	SessionStore   SessionStore
+	SessionStore   *MemorySessionStore
 	CookieManager  *CookieManager
 	CSRFValidator  *CSRFValidator
 	OriginResolver *OriginResolver
@@ -183,9 +182,6 @@ func Guard(w http.ResponseWriter, r *http.Request, config GuardConfig) (*http.Re
 			writeGuardError(config.ErrorWriter, w, http.StatusForbidden, msg.Forbidden, nil)
 			return nil, false
 		}
-	default:
-		writeGuardError(config.ErrorWriter, w, http.StatusInternalServerError, msg.RouteAuthPolicyInvalid, fmt.Errorf(msg.InvalidRouteAuthPolicyFmt, policy.Auth))
-		return nil, false
 	}
 	if authenticated {
 		markGuardUser(config.UserMarker, w, principal)
@@ -219,9 +215,8 @@ func markGuardUser(marker UserMarker, w http.ResponseWriter, principal *Principa
 }
 
 func clearInvalidAuthCookies(w http.ResponseWriter, r *http.Request, config GuardConfig) {
-	manager := cookieManager(config)
-	manager.ClearAuthCookie(w, r)
-	manager.ClearCSRFCookie(w, r)
+	config.CookieManager.ClearAuthCookie(w, r)
+	config.CookieManager.ClearCSRFCookie(w, r)
 }
 
 func methodAllowed(r *http.Request, methods []string) bool {
@@ -240,7 +235,7 @@ func requestPrincipal(r *http.Request, config GuardConfig) (*Principal, bool, bo
 	if r == nil {
 		return nil, false, false
 	}
-	token, credentialsProvided := cookieManager(config).AuthTokenWithPresence(r)
+	token, credentialsProvided := config.CookieManager.AuthTokenWithPresence(r)
 	if !credentialsProvided {
 		return nil, false, false
 	}
@@ -259,31 +254,23 @@ func validateOrigin(w http.ResponseWriter, r *http.Request, mode OriginMode, con
 	switch mode {
 	case OriginModeNone:
 		return r, true
-	case OriginModeSame:
-		if originResolver(config).IsSameOriginRequest(r) {
-			return r, true
-		}
-		writeGuardError(config.ErrorWriter, w, http.StatusForbidden, msg.SameOriginValidationFailed, nil)
-		return nil, false
 	case OriginModeSameWhenPresent:
 		if strings.TrimSpace(r.Header.Get("Origin")) == "" {
 			return r, true
 		}
-		if originResolver(config).IsSameOriginRequest(r) {
+		if config.OriginResolver.IsSameOriginRequest(r) {
 			return r, true
 		}
 		writeGuardError(config.ErrorWriter, w, http.StatusForbidden, msg.SameOriginValidationFailed, nil)
 		return nil, false
 	case OriginModeWebSocket:
-		if originResolver(config).IsSameOriginRequest(r) {
+		if config.OriginResolver.IsSameOriginRequest(r) {
 			return RequestWithWebSocketOriginValidated(r), true
 		}
 		writeGuardError(config.ErrorWriter, w, http.StatusForbidden, msg.SameOriginValidationFailed, nil)
 		return nil, false
-	default:
-		writeGuardError(config.ErrorWriter, w, http.StatusInternalServerError, msg.RouteOriginPolicyInvalid, fmt.Errorf(msg.InvalidRouteOriginPolicyFmt, mode))
-		return nil, false
 	}
+	return r, true
 }
 
 func validateCSRF(w http.ResponseWriter, r *http.Request, mode CSRFMode, authenticated bool, config GuardConfig) (*http.Request, bool) {
@@ -291,7 +278,7 @@ func validateCSRF(w http.ResponseWriter, r *http.Request, mode CSRFMode, authent
 	case CSRFModeNone:
 		return r, true
 	case CSRFModeHeader:
-		if csrfValidator(config).RequireFromRequest(w, r) == nil {
+		if config.CSRFValidator.RequireFromRequest(w, r) == nil {
 			return r, true
 		}
 		writeGuardError(config.ErrorWriter, w, http.StatusForbidden, msg.CSRFValidationFailed, nil)
@@ -300,49 +287,26 @@ func validateCSRF(w http.ResponseWriter, r *http.Request, mode CSRFMode, authent
 		if !authenticated {
 			return r, true
 		}
-		if csrfValidator(config).RequireFromRequest(w, r) == nil {
+		if config.CSRFValidator.RequireFromRequest(w, r) == nil {
 			return r, true
 		}
 		writeGuardError(config.ErrorWriter, w, http.StatusForbidden, msg.CSRFValidationFailed, nil)
 		return nil, false
 	case CSRFModeWebSocketProtocol:
-		instance, token, selectedProtocol, err := csrfValidator(config).ParseTerminalWebSocketSubprotocolParams(r)
+		instance, token, selectedProtocol, err := config.CSRFValidator.ParseTerminalWebSocketSubprotocolParams(r)
 		if err != nil {
 			log.Printf(msg.WSParseSubprotocolFailedLogFmt, msg.CSRFValidationFailed, err.Error())
 			writeGuardError(config.ErrorWriter, w, http.StatusForbidden, msg.CSRFValidationFailed, err)
 			return nil, false
 		}
-		if csrfValidator(config).ValidateWebSocketTokenExact(r, token) {
+		if config.CSRFValidator.ValidateWebSocketTokenExact(r, token) {
 			return RequestWithTerminalWebSocketParams(r, TerminalWebSocketParams{Instance: instance, SelectedProtocol: selectedProtocol}), true
 		}
 		log.Printf(msg.WSValidateCSRFFailedLogFmt, msg.CSRFValidationFailed)
 		writeGuardError(config.ErrorWriter, w, http.StatusForbidden, msg.CSRFValidationFailed, nil)
 		return nil, false
-	default:
-		writeGuardError(config.ErrorWriter, w, http.StatusInternalServerError, msg.RouteCSRFPolicyInvalid, fmt.Errorf(msg.InvalidRouteCSRFPolicyFmt, mode))
-		return nil, false
 	}
-}
-
-func csrfValidator(config GuardConfig) *CSRFValidator {
-	if config.CSRFValidator != nil {
-		return config.CSRFValidator
-	}
-	return NewCSRFValidator(cookieManager(config))
-}
-
-func cookieManager(config GuardConfig) *CookieManager {
-	if config.CookieManager != nil {
-		return config.CookieManager
-	}
-	return NewCookieManager(originResolver(config))
-}
-
-func originResolver(config GuardConfig) *OriginResolver {
-	if config.OriginResolver != nil {
-		return config.OriginResolver
-	}
-	return NewOriginResolver()
+	return r, true
 }
 
 func writeGuardError(errorWriter ErrorWriter, w http.ResponseWriter, status int, message string, err error) {

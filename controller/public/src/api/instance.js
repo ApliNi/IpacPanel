@@ -1,36 +1,31 @@
 import {
 	authedFetch,
-	createApiFailure,
-	createApiSuccess,
 	createHttpError,
 	getCSRFToken,
+	getErrorMessage,
 	parseJsonData,
+	postJsonData,
 	withApiResult,
 } from './core.js';
 
+const createApiSuccess = (data = null, extra = {}) => ({ ok: true, data, error: '', ...extra });
+const createApiFailure = (error, extra = {}) => ({
+	ok: false,
+	data: null,
+	error: getErrorMessage(error),
+	unauthorized: error?.status === 401 || error?.message === 'HTTP 401',
+	...extra,
+});
+
 export const controlInstance = async (name, action) => {
 	return await withApiResult(async () => {
-		const res = await authedFetch('/api/instance/control', {
-			method: 'POST',
-			headers: {
-				'Content-Type': 'application/json'
-			},
-			body: JSON.stringify({ instance: name, action })
-		});
-		return await parseJsonData(res);
+		return await postJsonData('/api/instance/control', { instance: name, action });
 	}, { logMessage: `[API] 对实例 ${name} 执行 ${action} 操作失败:` });
 };
 
 export const createInstance = async (payload) => {
 	return await withApiResult(async () => {
-		const res = await authedFetch('/api/instance/create', {
-			method: 'POST',
-			headers: {
-				'Content-Type': 'application/json'
-			},
-			body: JSON.stringify(payload)
-		});
-		return await parseJsonData(res);
+		return await postJsonData('/api/instance/create', payload);
 	}, {
 		logMessage: '[API] 创建实例失败:',
 	});
@@ -42,27 +37,13 @@ export const fetchInstance = async (name) => {
 		if (!instanceName) {
 			throw new Error('缺少实例名称');
 		}
-		const res = await authedFetch('/api/instance/get', {
-			method: 'POST',
-			headers: {
-				'Content-Type': 'application/json'
-			},
-			body: JSON.stringify({ instance: instanceName })
-		});
-		return await parseJsonData(res);
+		return await postJsonData('/api/instance/get', { instance: instanceName });
 	}, { logMessage: `[API] 获取实例 ${name} 详情失败:` });
 };
 
 export const updateInstance = async (name, payload) => {
 	return await withApiResult(async () => {
-		const res = await authedFetch('/api/instance/update', {
-			method: 'POST',
-			headers: {
-				'Content-Type': 'application/json'
-			},
-			body: JSON.stringify({ instance: name, config: payload })
-		});
-		return await parseJsonData(res);
+		return await postJsonData('/api/instance/update', { instance: name, config: payload });
 	}, {
 		logMessage: `[API] 更新实例 ${name} 失败:`,
 	});
@@ -72,9 +53,7 @@ export const deleteInstance = async (name, options = {}) => {
 	try {
 		const res = await authedFetch('/api/instance/delete', {
 			method: 'POST',
-			headers: {
-				'Content-Type': 'application/json'
-			},
+			headers: { 'Content-Type': 'application/json' },
 			body: JSON.stringify({
 				instance: name,
 				delete_files: options.deleteFiles === true,
@@ -102,14 +81,7 @@ export const deleteInstance = async (name, options = {}) => {
 
 export const updateGroup = async (from, to) => {
 	return await withApiResult(async () => {
-		const res = await authedFetch('/api/group/update', {
-			method: 'POST',
-			headers: {
-				'Content-Type': 'application/json'
-			},
-			body: JSON.stringify({ from, to })
-		});
-		return await parseJsonData(res);
+		return await postJsonData('/api/group/update', { from, to });
 	}, {
 		logMessage: '[API] updateGroup 失败:',
 	});

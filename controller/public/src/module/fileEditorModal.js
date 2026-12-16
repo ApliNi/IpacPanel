@@ -1,5 +1,5 @@
 import { mainModalOverlay, state } from "../ui.js";
-import { DEFAULT_UI_REFRESH_INTERVAL_MS, clearTimer, formatFileSize, withActionsDisabled } from '../utils/utils.js';
+import { DEFAULT_UI_REFRESH_INTERVAL_MS, clearTimer, closeAnimatedModal, formatFileSize, openAnimatedModal, withActionsDisabled } from '../utils/utils.js';
 import { readFileContent, saveFileContentAdaptive } from '../api/file.js';
 import { showAlert, showConfirm } from './dialog.js';
 const runtimeConfig = {
@@ -895,15 +895,11 @@ const closeFileEditorModal = () => {
     editorState.fileEditorViewMode = 'edit';
     setFileEditorStatusMode('idle', '');
     updateFileEditorToggleDiffButton();
-    dom.fileEditorModal.classList.remove('visible');
-    dom.fileEditorModal.classList.add('closing');
-    editorState.fileEditorModalCloseTimer = setTimeout(() => {
-        dom.fileEditorModal.style.display = 'none';
-        dom.fileEditorModal.classList.remove('closing');
+    editorState.fileEditorModalCloseTimer = closeAnimatedModal(dom.fileEditorModal, editorState.fileEditorModalCloseTimer, () => {
         editorState.fileEditorModalCloseTimer = null;
         editorState.editingFilePath = '';
         editorState.originalFileContent = '';
-    }, 280);
+    });
 };
 
 const openFileEditorModal = (file) => {
@@ -926,11 +922,7 @@ const openFileEditorModal = (file) => {
     setFileEditorMode();
     setEditorContentLoaded(hasInlineContent, '正在读取文件...');
     updateFileEditorToggleDiffButton();
-    dom.fileEditorModal.style.display = 'flex';
-    dom.fileEditorModal.classList.remove('closing');
-    requestAnimationFrame(() => {
-        dom.fileEditorModal.classList.add('visible');
-    });
+    openAnimatedModal(dom.fileEditorModal);
 
     editorState.fileEditorMonacoInitSeq += 1;
     const seq = editorState.fileEditorMonacoInitSeq;

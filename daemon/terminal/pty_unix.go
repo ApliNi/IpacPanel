@@ -5,19 +5,12 @@ package terminal
 import (
 	"errors"
 	"io"
-	"log"
 	"os"
 	"os/exec"
-	"strings"
 	"sync"
 	"syscall"
 
 	"github.com/creack/pty"
-)
-
-const (
-	defaultPTYCols uint16 = 80
-	defaultPTYRows uint16 = 24
 )
 
 type Proxy struct {
@@ -40,7 +33,7 @@ func Start(path string, argv []string, usePTY bool, inputEncoding string, output
 		return nil, err
 	}
 	if usePTY {
-		ensureDefaultTerminalEnv(&cmd.Env)
+		cmd.Env = defaultTerminalEnv(cmd.Env, false)
 	}
 	if _, ok := NormalizeTerminalEncoding(inputEncoding); !ok {
 		return nil, errors.New("terminal encoding is invalid")
@@ -63,40 +56,6 @@ func Start(path string, argv []string, usePTY bool, inputEncoding string, output
 	proxy.outputReader = newEncodingAwareReader(proxy.readCloser, outputEncoding)
 	proxy.inputWriter = newEncodingAwareWriter(proxy.writeCloser, inputEncoding)
 	return proxy, nil
-}
-
-func ensureDefaultTerminalEnv(env *[]string) {
-	values := *env
-	if values == nil {
-		values = os.Environ()
-	}
-	values = appendEnvIfMissing(values, "TERM", "xterm-256color", false)
-	values = appendEnvIfMissing(values, "LANG", "C.UTF-8", false)
-	values = appendEnvIfMissing(values, "LC_CTYPE", "C.UTF-8", false)
-	*env = values
-}
-
-func appendEnvIfMissing(env []string, key string, value string, caseInsensitive bool) []string {
-	for _, item := range env {
-		name, _, ok := strings.Cut(item, "=")
-		if !ok {
-			continue
-		}
-		if name == key || (caseInsensitive && strings.EqualFold(name, key)) {
-			return env
-		}
-	}
-	return append(env, key+"="+value)
-}
-
-func normalizePTYSize(cols uint16, rows uint16) (uint16, uint16) {
-	if cols == 0 {
-		cols = defaultPTYCols
-	}
-	if rows == 0 {
-		rows = defaultPTYRows
-	}
-	return cols, rows
 }
 
 func buildUnixCommand(path string, argv []string) (*exec.Cmd, error) {
@@ -129,18 +88,28 @@ func startUnixPTY(cmd *exec.Cmd, cols uint16, rows uint16) (*Proxy, error) {
 		_ = processTree.Close()
 		return nil, err
 	}
+	tree, err := attachProcessTree(processTree, cmd, func() { _ = f.Close() })
+	if err != nil {
+		return nil, err
+	}
+	return &Proxy{
+		readCloser:  f,
+		writeCloser: f,
+		cmd:         cmd,
+		processTree: tree,
+		ptyFile:     f,
+	}, nil
+}
+
+// attachProcessTree 在进程启动后关联进程树, 返回实际可用的进程树.
+// 进程已退出时返回 nil (忽略进程树); 关联失败时关闭句柄与进程并返回关联错误或与终止错误的合并.
+func attachProcessTree(processTree *ProcessTree, cmd *exec.Cmd, closeHandles func()) (*ProcessTree, error) {
 	if err := processTree.AttachCommand(cmd); err != nil {
 		if errors.Is(err, ErrProcessAlreadyExited) {
 			_ = processTree.Close()
-			return &Proxy{
-				readCloser:  f,
-				writeCloser: f,
-				cmd:         cmd,
-				processTree: nil,
-				ptyFile:     f,
-			}, nil
+			return nil, nil
 		}
-		_ = f.Close()
+		closeHandles()
 		if killErr := cmd.Process.Kill(); killErr != nil && !errors.Is(killErr, os.ErrProcessDone) && !errors.Is(killErr, syscall.ESRCH) {
 			_ = processTree.Close()
 			return nil, errors.Join(err, killErr)
@@ -149,13 +118,7 @@ func startUnixPTY(cmd *exec.Cmd, cols uint16, rows uint16) (*Proxy, error) {
 		_ = processTree.Close()
 		return nil, err
 	}
-	return &Proxy{
-		readCloser:  f,
-		writeCloser: f,
-		cmd:         cmd,
-		processTree: processTree,
-		ptyFile:     f,
-	}, nil
+	return processTree, nil
 }
 
 func startUnixPipe(cmd *exec.Cmd) (*Proxy, error) {
@@ -185,31 +148,18 @@ func startUnixPipe(cmd *exec.Cmd) (*Proxy, error) {
 		return nil, err
 	}
 	_ = pw.Close()
-	if err := processTree.AttachCommand(cmd); err != nil {
-		if errors.Is(err, ErrProcessAlreadyExited) {
-			_ = processTree.Close()
-			return &Proxy{
-				readCloser:  pr,
-				writeCloser: stdin,
-				cmd:         cmd,
-				processTree: nil,
-			}, nil
-		}
+	tree, err := attachProcessTree(processTree, cmd, func() {
 		_ = stdin.Close()
 		_ = pr.Close()
-		if killErr := cmd.Process.Kill(); killErr != nil && !errors.Is(killErr, os.ErrProcessDone) && !errors.Is(killErr, syscall.ESRCH) {
-			_ = processTree.Close()
-			return nil, errors.Join(err, killErr)
-		}
-		_ = cmd.Wait()
-		_ = processTree.Close()
+	})
+	if err != nil {
 		return nil, err
 	}
 	return &Proxy{
 		readCloser:  pr,
 		writeCloser: stdin,
 		cmd:         cmd,
-		processTree: processTree,
+		processTree: tree,
 	}, nil
 }
 
@@ -227,30 +177,11 @@ func (p *Proxy) Write(b []byte) (int, error) {
 	return p.writeCloser.Write(b)
 }
 
-func (p *Proxy) UpdateEncoding(inputEncoding string, outputEncoding string) error {
-	if _, ok := NormalizeTerminalEncoding(inputEncoding); !ok {
-		return errors.New("terminal encoding is invalid")
-	}
-	if _, ok := NormalizeTerminalEncoding(outputEncoding); !ok {
-		return errors.New("terminal encoding is invalid")
-	}
-	if p.inputWriter != nil {
-		p.inputWriter.SetEncoding(inputEncoding)
-	}
-	if p.outputReader != nil {
-		p.outputReader.SetEncoding(outputEncoding)
-	}
-	return nil
-}
-
 func (p *Proxy) Resize(cols, rows uint16) error {
 	if p.ptyFile == nil {
 		return nil
 	}
-	p.closeMu.Lock()
-	closed := p.closeCalled
-	p.closeMu.Unlock()
-	if closed {
+	if onceCalled(&p.closeMu, &p.closeCalled) {
 		return nil
 	}
 	cols, rows = normalizePTYSize(cols, rows)
@@ -268,13 +199,9 @@ func (p *Proxy) Close() error {
 	if p == nil {
 		return nil
 	}
-	p.closeMu.Lock()
-	if p.closeCalled {
-		p.closeMu.Unlock()
+	if !beginOnce(&p.closeMu, &p.closeCalled) {
 		return nil
 	}
-	p.closeCalled = true
-	p.closeMu.Unlock()
 
 	var errs []error
 	if p.processTree != nil {
@@ -299,13 +226,9 @@ func (p *Proxy) Kill() error {
 	if p == nil {
 		return nil
 	}
-	p.killMu.Lock()
-	if p.killCalled {
-		p.killMu.Unlock()
+	if !beginOnce(&p.killMu, &p.killCalled) {
 		return nil
 	}
-	p.killCalled = true
-	p.killMu.Unlock()
 
 	if p.processTree != nil {
 		return p.processTree.Kill()
@@ -323,18 +246,6 @@ func (p *Proxy) Wait() error {
 	err := p.cmd.Wait()
 	p.CleanupProcessTree()
 	return err
-}
-
-// CleanupProcessTree performs best-effort residual cleanup after the main wait
-// result has been collected. Cleanup errors are intentionally not mixed into the
-// wait result so callers can distinguish process exit from residual cleanup.
-func (p *Proxy) CleanupProcessTree() {
-	if p == nil || p.processTree == nil {
-		return
-	}
-	if err := p.processTree.CloseAndKillResidual(); err != nil {
-		log.Printf("proxy best-effort residual process tree cleanup error: %v", err)
-	}
 }
 
 func (p *Proxy) NotifyReadClosed() {}

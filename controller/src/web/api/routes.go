@@ -15,14 +15,14 @@ type Route struct {
 }
 
 var (
-	publicGet  = authz.RoutePolicy{Methods: []string{http.MethodGet}, Auth: authz.AuthModeNone, CSRF: authz.CSRFModeNone, Origin: authz.OriginModeNone, Kind: authz.RouteKindAPI}
-	loginPost  = authz.RoutePolicy{Methods: []string{http.MethodPost}, Auth: authz.AuthModeNone, CSRF: authz.CSRFModeNone, Origin: authz.OriginModeSameWhenPresent, Kind: authz.RouteKindAPI}
-	userGet    = authz.RoutePolicy{Methods: []string{http.MethodGet}, Auth: authz.AuthModeUser, CSRF: authz.CSRFModeNone, Origin: authz.OriginModeNone, Kind: authz.RouteKindAPI}
-	userPost   = authz.RoutePolicy{Methods: []string{http.MethodPost}, Auth: authz.AuthModeUser, CSRF: authz.CSRFModeHeader, Origin: authz.OriginModeNone, Kind: authz.RouteKindAPI}
-	adminGet   = authz.RoutePolicy{Methods: []string{http.MethodGet}, Auth: authz.AuthModeAdmin, CSRF: authz.CSRFModeNone, Origin: authz.OriginModeNone, Kind: authz.RouteKindAPI}
-	adminPost  = authz.RoutePolicy{Methods: []string{http.MethodPost}, Auth: authz.AuthModeAdmin, CSRF: authz.CSRFModeHeader, Origin: authz.OriginModeNone, Kind: authz.RouteKindAPI}
-	userSSE    = authz.RoutePolicy{Methods: []string{http.MethodPost}, Auth: authz.AuthModeUser, CSRF: authz.CSRFModeHeader, Origin: authz.OriginModeSameWhenPresent, Kind: authz.RouteKindSSE}
-	userWS     = authz.RoutePolicy{Methods: []string{http.MethodGet}, Auth: authz.AuthModeUser, CSRF: authz.CSRFModeWebSocketProtocol, Origin: authz.OriginModeWebSocket, Kind: authz.RouteKindWebSocket}
+	publicGet = authz.RoutePolicy{Methods: []string{http.MethodGet}, Auth: authz.AuthModeNone, CSRF: authz.CSRFModeNone, Origin: authz.OriginModeNone, Kind: authz.RouteKindAPI}
+	loginPost = authz.RoutePolicy{Methods: []string{http.MethodPost}, Auth: authz.AuthModeNone, CSRF: authz.CSRFModeNone, Origin: authz.OriginModeSameWhenPresent, Kind: authz.RouteKindAPI}
+	userGet   = authz.RoutePolicy{Methods: []string{http.MethodGet}, Auth: authz.AuthModeUser, CSRF: authz.CSRFModeNone, Origin: authz.OriginModeNone, Kind: authz.RouteKindAPI}
+	userPost  = authz.RoutePolicy{Methods: []string{http.MethodPost}, Auth: authz.AuthModeUser, CSRF: authz.CSRFModeHeader, Origin: authz.OriginModeNone, Kind: authz.RouteKindAPI}
+	adminGet  = authz.RoutePolicy{Methods: []string{http.MethodGet}, Auth: authz.AuthModeAdmin, CSRF: authz.CSRFModeNone, Origin: authz.OriginModeNone, Kind: authz.RouteKindAPI}
+	adminPost = authz.RoutePolicy{Methods: []string{http.MethodPost}, Auth: authz.AuthModeAdmin, CSRF: authz.CSRFModeHeader, Origin: authz.OriginModeNone, Kind: authz.RouteKindAPI}
+	userSSE   = authz.RoutePolicy{Methods: []string{http.MethodPost}, Auth: authz.AuthModeUser, CSRF: authz.CSRFModeHeader, Origin: authz.OriginModeSameWhenPresent, Kind: authz.RouteKindSSE}
+	userWS    = authz.RoutePolicy{Methods: []string{http.MethodGet}, Auth: authz.AuthModeUser, CSRF: authz.CSRFModeWebSocketProtocol, Origin: authz.OriginModeWebSocket, Kind: authz.RouteKindWebSocket}
 
 	// Dashboard endpoints keep public-dashboard fallback in handlers. It uses
 	// optional auth: no auth cookie may fall back to public dashboard, a valid
@@ -114,7 +114,7 @@ func RegisterRoutes(mux *http.ServeMux) {
 }
 
 func routeHandler(route Route) http.HandlerFunc {
-	guardedHandler := authz.Wrap(route.Handler, authz.DefaultRuntime.GuardConfig(route.Policy, web.WriteAPIError, web.MarkRequestUser))
+	guardedHandler := authz.Wrap(route.Handler, authz.NewGuardConfig(route.Policy, web.WriteAPIError, web.MarkRequestUser))
 	return func(w http.ResponseWriter, r *http.Request) {
 		web.MarkRequestRouteKind(w, string(route.Policy.Kind))
 		guardedHandler(w, r)

@@ -4,7 +4,6 @@ import (
 	"IpacPanel/controller/src/instancefs"
 	"IpacPanel/controller/src/msg"
 	process "IpacPanel/controller/src/process"
-	"IpacPanel/controller/src/web/authz"
 
 	web "IpacPanel/controller/src/web"
 
@@ -42,11 +41,7 @@ type fileListRequest struct {
 }
 
 func requireFileRequestInstance(w http.ResponseWriter, r *http.Request, instance string) (*process.InstanceProcess, string, bool) {
-	authedUser, ok := authz.DefaultRuntime.CurrentAuthUser(r)
-	if !ok {
-		web.WriteUnauthorized(w)
-		return nil, "", false
-	}
+	authedUser := web.MustUser(r)
 	name := strings.TrimSpace(instance)
 	sp, ok := web.RequireInstanceProcessByName(w, authedUser, name)
 	if !ok {
@@ -130,7 +125,7 @@ func writeRequiredFileAccessError(w http.ResponseWriter, err error) {
 
 func HandleApiFileList(w http.ResponseWriter, r *http.Request) {
 	var req fileListRequest
-	if !web.DecodeJSONBody(w, r, &req) {
+	if !web.DecodeJSONBody(w, r, &req, 0) {
 		return
 	}
 	sp, _, ok := requireFileRequestInstance(w, r, req.Instance)
@@ -175,7 +170,7 @@ func HandleApiFileList(w http.ResponseWriter, r *http.Request) {
 
 func HandleApiFileCreateFile(w http.ResponseWriter, r *http.Request) {
 	var req fileCreateFileRequest
-	if !web.DecodeJSONBody(w, r, &req, web.WithJSONBodyLimit(fileSaveJSONBodyLimit)) {
+	if !web.DecodeJSONBody(w, r, &req, fileSaveJSONBodyLimit) {
 		return
 	}
 	sp, _, ok := requireFileRequestInstance(w, r, req.Instance)
@@ -187,20 +182,18 @@ func HandleApiFileCreateFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	fileName, err := ensureFileName(req.Name)
+	fileName, err := instancefs.EnsureFileName(req.Name)
 	if err != nil {
-		writeFileNameValidationError(w, err)
+		web.WriteAPIError(w, http.StatusBadRequest, err.Error(), err)
 		return
 	}
 
-	fs, err := newInstanceFS(sp)
-	if err != nil {
-		web.WriteAPIError(w, http.StatusBadRequest, msg.FilePathInvalid, err)
+	fs, err := instancefs.NewFromProcess(sp)
+	if writeError(w, http.StatusBadRequest, msg.FilePathInvalid, err) {
 		return
 	}
 	parentPath, targetFilePath, err := fs.ResolveNewChild(req.Path, fileName)
-	if err != nil {
-		web.WriteAPIError(w, http.StatusBadRequest, msg.FilePathInvalid, err)
+	if writeError(w, http.StatusBadRequest, msg.FilePathInvalid, err) {
 		return
 	}
 	targetPath := targetFilePath.AbsPath()
@@ -223,8 +216,7 @@ func HandleApiFileCreateFile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp, err := buildFileListResponse(sp, parentPath.RelSlash(), 1, "")
-	if err != nil {
-		web.WriteAPIError(w, http.StatusInternalServerError, msg.ReadFileListFailed, err)
+	if writeError(w, http.StatusInternalServerError, msg.ReadFileListFailed, err) {
 		return
 	}
 
@@ -233,7 +225,7 @@ func HandleApiFileCreateFile(w http.ResponseWriter, r *http.Request) {
 
 func HandleApiFileCreateDir(w http.ResponseWriter, r *http.Request) {
 	var req fileCreateDirRequest
-	if !web.DecodeJSONBody(w, r, &req) {
+	if !web.DecodeJSONBody(w, r, &req, 0) {
 		return
 	}
 	sp, _, ok := requireFileRequestInstance(w, r, req.Instance)
@@ -241,20 +233,18 @@ func HandleApiFileCreateDir(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	dirName, err := ensureFileName(req.Name)
+	dirName, err := instancefs.EnsureFileName(req.Name)
 	if err != nil {
-		writeFileNameValidationError(w, err)
+		web.WriteAPIError(w, http.StatusBadRequest, err.Error(), err)
 		return
 	}
 
-	fs, err := newInstanceFS(sp)
-	if err != nil {
-		web.WriteAPIError(w, http.StatusBadRequest, msg.FilePathInvalid, err)
+	fs, err := instancefs.NewFromProcess(sp)
+	if writeError(w, http.StatusBadRequest, msg.FilePathInvalid, err) {
 		return
 	}
 	parentPath, targetDirPath, err := fs.ResolveNewChild(req.Path, dirName)
-	if err != nil {
-		web.WriteAPIError(w, http.StatusBadRequest, msg.FilePathInvalid, err)
+	if writeError(w, http.StatusBadRequest, msg.FilePathInvalid, err) {
 		return
 	}
 	targetPath := targetDirPath.AbsPath()
@@ -274,13 +264,12 @@ func HandleApiFileCreateDir(w http.ResponseWriter, r *http.Request) {
 				web.WriteAPIError(w, http.StatusConflict, msg.FileObjectAlreadyExists, nil)
 				return
 			}
-			if err := ensureResolvedPathWithinInstanceRoot(sp, targetPath); err != nil {
+			if err := instancefs.EnsureResolvedPathWithinInstanceRoot(sp, targetPath); err != nil {
 				web.WriteAPIError(w, http.StatusBadRequest, msg.FilePathInvalid, err)
 				return
 			}
 			resp, err := buildFileListResponse(sp, parentPath.RelSlash(), 1, "")
-			if err != nil {
-				web.WriteAPIError(w, http.StatusInternalServerError, msg.ReadFileListFailed, err)
+			if writeError(w, http.StatusInternalServerError, msg.ReadFileListFailed, err) {
 				return
 			}
 
@@ -290,14 +279,13 @@ func HandleApiFileCreateDir(w http.ResponseWriter, r *http.Request) {
 		web.WriteAPIError(w, http.StatusBadRequest, msg.CreateDirectoryFailed, err)
 		return
 	}
-	if err := ensureCreatedPathWithinInstanceRoot(sp, targetPath); err != nil {
+	if err := instancefs.EnsureResolvedPathWithinInstanceRoot(sp, targetPath); err != nil {
 		web.WriteAPIError(w, http.StatusBadRequest, msg.FilePathInvalid, err)
 		return
 	}
 
 	resp, err := buildFileListResponse(sp, parentPath.RelSlash(), 1, "")
-	if err != nil {
-		web.WriteAPIError(w, http.StatusInternalServerError, msg.ReadFileListFailed, err)
+	if writeError(w, http.StatusInternalServerError, msg.ReadFileListFailed, err) {
 		return
 	}
 
@@ -306,7 +294,7 @@ func HandleApiFileCreateDir(w http.ResponseWriter, r *http.Request) {
 
 func HandleApiFileRename(w http.ResponseWriter, r *http.Request) {
 	var req fileRenameRequest
-	if !web.DecodeJSONBody(w, r, &req) {
+	if !web.DecodeJSONBody(w, r, &req, 0) {
 		return
 	}
 	sp, _, ok := requireFileRequestInstance(w, r, req.Instance)
@@ -314,15 +302,14 @@ func HandleApiFileRename(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	newName, err := ensureFileName(req.NewName)
+	newName, err := instancefs.EnsureFileName(req.NewName)
 	if err != nil {
-		writeFileNameValidationError(w, err)
+		web.WriteAPIError(w, http.StatusBadRequest, err.Error(), err)
 		return
 	}
 
-	fs, err := newInstanceFS(sp)
-	if err != nil {
-		web.WriteAPIError(w, http.StatusBadRequest, msg.FilePathInvalid, err)
+	fs, err := instancefs.NewFromProcess(sp)
+	if writeError(w, http.StatusBadRequest, msg.FilePathInvalid, err) {
 		return
 	}
 	oldSafePath, err := fs.ResolveRequiredWithinRoot(req.Path)
@@ -337,14 +324,13 @@ func HandleApiFileRename(w http.ResponseWriter, r *http.Request) {
 		parentRelative = ""
 	}
 	newPath := filepath.Join(filepath.Dir(oldPath), newName)
-	if err := ensureNewPathWithinInstanceRoot(sp, newPath); err != nil {
+	if err := instancefs.EnsureNewPathWithinInstanceRoot(sp, newPath); err != nil {
 		web.WriteAPIError(w, http.StatusBadRequest, msg.FilePathInvalid, err)
 		return
 	}
 	if filepath.Clean(oldPath) == filepath.Clean(newPath) {
 		resp, err := buildFileListResponse(sp, parentRelative, 1, "")
-		if err != nil {
-			web.WriteAPIError(w, http.StatusInternalServerError, msg.ReadFileListFailed, err)
+		if writeError(w, http.StatusInternalServerError, msg.ReadFileListFailed, err) {
 			return
 		}
 		web.WriteOK(w, resp)
@@ -361,8 +347,7 @@ func HandleApiFileRename(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp, err := buildFileListResponse(sp, parentRelative, 1, "")
-	if err != nil {
-		web.WriteAPIError(w, http.StatusInternalServerError, msg.ReadFileListFailed, err)
+	if writeError(w, http.StatusInternalServerError, msg.ReadFileListFailed, err) {
 		return
 	}
 
@@ -371,7 +356,7 @@ func HandleApiFileRename(w http.ResponseWriter, r *http.Request) {
 
 func HandleApiFileRead(w http.ResponseWriter, r *http.Request) {
 	var req fileListRequest
-	if !web.DecodeJSONBody(w, r, &req) {
+	if !web.DecodeJSONBody(w, r, &req, 0) {
 		return
 	}
 	sp, _, ok := requireFileRequestInstance(w, r, req.Instance)
@@ -379,9 +364,8 @@ func HandleApiFileRead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	fs, err := newInstanceFS(sp)
-	if err != nil {
-		web.WriteAPIError(w, http.StatusBadRequest, msg.FilePathInvalid, err)
+	fs, err := instancefs.NewFromProcess(sp)
+	if writeError(w, http.StatusBadRequest, msg.FilePathInvalid, err) {
 		return
 	}
 	targetSafePath, info, err := fs.ResolveRequiredExistingFile(req.Path)
@@ -402,8 +386,7 @@ func HandleApiFileRead(w http.ResponseWriter, r *http.Request) {
 	}
 
 	file, openedInfo, err := instancefs.OpenExistingFileSafe(fs.RootPath(), targetPath)
-	if err != nil {
-		web.WriteAPIError(w, http.StatusInternalServerError, msg.ReadFileFailed, err)
+	if writeError(w, http.StatusInternalServerError, msg.ReadFileFailed, err) {
 		return
 	}
 	defer file.Close()
@@ -423,7 +406,7 @@ func HandleApiFileRead(w http.ResponseWriter, r *http.Request) {
 
 func HandleApiFileSave(w http.ResponseWriter, r *http.Request) {
 	var req fileSaveRequest
-	if !web.DecodeJSONBody(w, r, &req, web.WithJSONBodyLimit(fileSaveJSONBodyLimit)) {
+	if !web.DecodeJSONBody(w, r, &req, fileSaveJSONBodyLimit) {
 		return
 	}
 	sp, _, ok := requireFileRequestInstance(w, r, req.Instance)
@@ -435,9 +418,8 @@ func HandleApiFileSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	fs, err := newInstanceFS(sp)
-	if err != nil {
-		web.WriteAPIError(w, http.StatusBadRequest, msg.FilePathInvalid, err)
+	fs, err := instancefs.NewFromProcess(sp)
+	if writeError(w, http.StatusBadRequest, msg.FilePathInvalid, err) {
 		return
 	}
 	targetSafePath, info, err := fs.ResolveRequiredExistingFile(req.Path)
@@ -448,8 +430,7 @@ func HandleApiFileSave(w http.ResponseWriter, r *http.Request) {
 
 	targetPath := targetSafePath.AbsPath()
 	openedFile, openedInfo, err := instancefs.OpenExistingFileSafe(fs.RootPath(), targetPath)
-	if err != nil {
-		web.WriteAPIError(w, http.StatusBadRequest, msg.FilePathInvalid, err)
+	if writeError(w, http.StatusBadRequest, msg.FilePathInvalid, err) {
 		return
 	}
 	if err := openedFile.Close(); err != nil {
@@ -461,7 +442,7 @@ func HandleApiFileSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := writeFileAtomic(fs.RootPath(), targetPath, []byte(req.Content), info.Mode()); err != nil {
+	if err := instancefs.WriteFileAtomicWithinRoot(fs.RootPath(), targetPath, []byte(req.Content), true, info.Mode()); err != nil {
 		web.WriteAPIError(w, http.StatusInternalServerError, msg.SaveFileFailed, err)
 		return
 	}
@@ -475,7 +456,7 @@ func HandleApiFileSave(w http.ResponseWriter, r *http.Request) {
 
 func HandleApiFileDelete(w http.ResponseWriter, r *http.Request) {
 	var req fileDeleteRequest
-	if !web.DecodeJSONBody(w, r, &req) {
+	if !web.DecodeJSONBody(w, r, &req, 0) {
 		return
 	}
 	sp, _, ok := requireFileRequestInstance(w, r, req.Instance)
@@ -483,9 +464,8 @@ func HandleApiFileDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	fs, err := newInstanceFS(sp)
-	if err != nil {
-		web.WriteAPIError(w, http.StatusBadRequest, msg.FilePathInvalid, err)
+	fs, err := instancefs.NewFromProcess(sp)
+	if writeError(w, http.StatusBadRequest, msg.FilePathInvalid, err) {
 		return
 	}
 	targetSafePath, isDir, err := fs.DeleteExisting(req.Path)
@@ -513,8 +493,7 @@ func HandleApiFileDelete(w http.ResponseWriter, r *http.Request) {
 		parentRelative = ""
 	}
 	resp, err := buildFileListResponse(sp, parentRelative, 1, "")
-	if err != nil {
-		web.WriteAPIError(w, http.StatusInternalServerError, msg.ReadFileListFailed, err)
+	if writeError(w, http.StatusInternalServerError, msg.ReadFileListFailed, err) {
 		return
 	}
 

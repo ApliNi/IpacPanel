@@ -1,29 +1,26 @@
 package authz
 
 import (
-	"IpacPanel/controller/src/msg"
+	cfg "IpacPanel/controller/src/config"
 	"strings"
 
 	process "IpacPanel/controller/src/process"
 )
 
-const UngroupedScopeLabel = "UNGROUPED"
+type authorizer struct{}
 
-type Authorizer struct{}
-
-func NewAuthorizer() *Authorizer {
-	return &Authorizer{}
+func (a *authorizer) CanAccessInstance(principal *Principal, instanceName string) bool {
+	return a.canAccessInstance(principal, instanceName, false)
 }
 
-func (a *Authorizer) CanAccessInstance(principal *Principal, instanceName string) bool {
-	return a.canAccessInstance(principal, strings.TrimSpace(instanceName))
+func (a *authorizer) CanAccessInstanceExact(principal *Principal, instanceName string) bool {
+	return a.canAccessInstance(principal, instanceName, true)
 }
 
-func (a *Authorizer) CanAccessInstanceExact(principal *Principal, instanceName string) bool {
-	return a.canAccessInstance(principal, instanceName)
-}
-
-func (a *Authorizer) canAccessInstance(principal *Principal, instanceName string) bool {
+func (a *authorizer) canAccessInstance(principal *Principal, instanceName string, exact bool) bool {
+	if !exact {
+		instanceName = strings.TrimSpace(instanceName)
+	}
 	if principal == nil || principal.Role == UserRoleNone {
 		return false
 	}
@@ -44,7 +41,7 @@ func (a *Authorizer) canAccessInstance(principal *Principal, instanceName string
 	}
 	group := strings.TrimSpace(sp.InstanceSnapshot().Group)
 	if group == "" {
-		group = UngroupedScopeLabel
+		group = cfg.UngroupedGroupLabel
 	}
 	for _, allowed := range principal.AllowGroups {
 		if strings.TrimSpace(allowed) == group {
@@ -54,42 +51,38 @@ func (a *Authorizer) canAccessInstance(principal *Principal, instanceName string
 	return false
 }
 
-func (a *Authorizer) RequireInstanceProcess(principal *Principal, name string) (*process.InstanceProcess, error) {
-	name = strings.TrimSpace(name)
-	if name == "" {
-		return nil, newError(ErrorCodeInstanceRequired, msg.InstanceNameMissing, nil)
+func (a *authorizer) RequireInstanceProcess(principal *Principal, name string) (*process.InstanceProcess, error) {
+	return a.requireInstanceProcess(principal, name, false)
+}
+
+func (a *authorizer) RequireInstanceProcessExact(principal *Principal, name string) (*process.InstanceProcess, error) {
+	return a.requireInstanceProcess(principal, name, true)
+}
+
+func (a *authorizer) requireInstanceProcess(principal *Principal, name string, exact bool) (*process.InstanceProcess, error) {
+	if !exact {
+		name = strings.TrimSpace(name)
 	}
-	if !a.CanAccessInstance(principal, name) {
-		return nil, newError(ErrorCodeInstanceNotFound, msg.InstanceNotFound, nil)
+	if name == "" {
+		return nil, ErrInstanceRequired
+	}
+	if !a.canAccessInstance(principal, name, exact) {
+		return nil, ErrInstanceNotFound
 	}
 	sp, ok := process.Get(name)
 	if !ok || sp == nil || sp.IsDeleting() {
-		return nil, newError(ErrorCodeInstanceNotFound, msg.InstanceNotFound, nil)
+		return nil, ErrInstanceNotFound
 	}
 	return sp, nil
 }
 
-func (a *Authorizer) RequireInstanceProcessExact(principal *Principal, name string) (*process.InstanceProcess, error) {
-	if name == "" {
-		return nil, newError(ErrorCodeInstanceRequired, msg.InstanceNameMissing, nil)
-	}
-	if !a.CanAccessInstanceExact(principal, name) {
-		return nil, newError(ErrorCodeInstanceNotFound, msg.InstanceNotFound, nil)
-	}
-	sp, ok := process.Get(name)
-	if !ok || sp == nil || sp.IsDeleting() {
-		return nil, newError(ErrorCodeInstanceNotFound, msg.InstanceNotFound, nil)
-	}
-	return sp, nil
-}
-
-func (a *Authorizer) RequireAccessibleInstanceName(principal *Principal, name string) (string, error) {
+func (a *authorizer) RequireAccessibleInstanceName(principal *Principal, name string) (string, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
-		return "", newError(ErrorCodeInstanceRequired, msg.InstanceNameMissing, nil)
+		return "", ErrInstanceRequired
 	}
 	if !a.CanAccessInstance(principal, name) {
-		return "", newError(ErrorCodeInstanceNotFound, msg.InstanceNotFound, nil)
+		return "", ErrInstanceNotFound
 	}
 	return name, nil
 }

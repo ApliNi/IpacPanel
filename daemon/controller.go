@@ -4,6 +4,7 @@ import (
 	"IpacPanel/daemon/ipc"
 	"IpacPanel/daemon/terminal"
 	"IpacPanel/daemon/version"
+	"IpacPanel/internal/appdir"
 	"fmt"
 	"io"
 	"log"
@@ -240,10 +241,6 @@ func startController(binaryPath string, firstStart bool) (*controllerProcess, er
 	return proc, nil
 }
 
-func monitorController(proc *controllerProcess) error {
-	return proc.cmd.Wait()
-}
-
 func controllerLoop(controllerPath string, server *IPCServer) error {
 	firstControllerStart := true
 	for {
@@ -275,7 +272,7 @@ func controllerLoop(controllerPath string, server *IPCServer) error {
 
 		monitorDone := make(chan error, 1)
 		go func() {
-			err := monitorController(proc)
+			err := proc.cmd.Wait()
 			close(proc.exited)
 			monitorDone <- err
 		}()
@@ -355,8 +352,5 @@ func resolveInstancePath(path string) (string, error) {
 	if path == "" {
 		path = "./instances/"
 	}
-	if filepath.IsAbs(path) {
-		return filepath.Clean(path), nil
-	}
-	return filepath.Clean(filepath.Join(appBaseDir, path)), nil
+	return appdir.Resolve(appBaseDir, path), nil
 }

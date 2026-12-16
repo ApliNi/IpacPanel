@@ -5,6 +5,7 @@
 package logbuf
 
 import (
+	"IpacPanel/controller/src/msg"
 	"errors"
 	"strings"
 	"sync"
@@ -70,11 +71,6 @@ func normalizeInstance(name string) string {
 	return string(runes)
 }
 
-// Emit 记录面板级条目.
-func Emit(level, message string) error {
-	return emit(level, "", message)
-}
-
 // EmitInstance 记录归属实例的条目.
 func EmitInstance(level, instanceName, message string) error {
 	return emit(level, instanceName, message)
@@ -82,7 +78,7 @@ func EmitInstance(level, instanceName, message string) error {
 
 func emit(level, instanceName, message string) error {
 	if !validLevel(level) {
-		return errors.New("日志级别无效")
+		return errors.New(msg.LogLevelInvalid)
 	}
 	entry := Entry{
 		Time:     time.Now().Unix(),
@@ -111,11 +107,4 @@ func LatestSeq() uint64 {
 	mu.RLock()
 	defer mu.RUnlock()
 	return nextSeq
-}
-
-// Len 返回双缓冲中的当前总条目数.
-func Len() int {
-	mu.RLock()
-	defer mu.RUnlock()
-	return errorBuf.lenLocked() + infoBuf.lenLocked()
 }

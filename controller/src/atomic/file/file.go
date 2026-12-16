@@ -12,8 +12,8 @@ import (
 	"time"
 
 	"IpacPanel/controller/src/compat"
-	daemoncompat "IpacPanel/daemon/compat"
 	"IpacPanel/controller/src/msg"
+	daemoncompat "IpacPanel/daemon/compat"
 
 	"gopkg.in/yaml.v3"
 )
@@ -118,7 +118,7 @@ func UnregisterTempPath(path string) error {
 	if err != nil {
 		return err
 	}
-	registry.AtomicTemps = filterTempRegistryPaths(registry.AtomicTemps, path)
+	registry.AtomicTemps = cleanTempPaths(registry.AtomicTemps, path)
 	return writeTempRegistryLocked(registryFile, registry)
 }
 
@@ -210,20 +210,8 @@ func CommitTemp(tempPath string, targetPath string, overwrite bool, syncDir bool
 	if tempPath == "" || targetPath == "" {
 		return errors.New(msg.TempPathAndTargetPathRequired)
 	}
-	if overwrite {
-		if err := daemoncompat.ReplaceFileAtomic(tempPath, targetPath); err != nil {
-			if os.IsNotExist(err) {
-				if renameErr := compat.RenameNoReplace(tempPath, targetPath); renameErr != nil {
-					return renameErr
-				}
-			} else {
-				return err
-			}
-		}
-	} else {
-		if err := compat.RenameNoReplace(tempPath, targetPath); err != nil {
-			return err
-		}
+	if err := compat.RenameReplaceOrNew(tempPath, targetPath, overwrite); err != nil {
+		return err
 	}
 	if syncDir {
 		return SyncDir(filepath.Dir(targetPath))
@@ -304,21 +292,20 @@ func loadTempRegistryLocked(path string) (tempRegistry, error) {
 		}
 		return tempRegistry{}, err
 	}
-	var root yaml.Node
-	if err := yaml.Unmarshal(data, &root); err != nil {
+	var registry tempRegistry
+	if err := yaml.Unmarshal(data, &registry); err != nil {
 		backupPath := nextCorruptBackupPath(path)
 		if renameErr := os.Rename(path, backupPath); renameErr != nil {
 			return tempRegistry{}, renameErr
 		}
 		return tempRegistry{}, nil
 	}
-	registry := parseTempRegistryNode(&root)
-	registry.AtomicTemps = normalizeTempRegistryPaths(registry.AtomicTemps)
+	registry.AtomicTemps = cleanTempPaths(registry.AtomicTemps, "")
 	return registry, nil
 }
 
 func writeTempRegistryLocked(path string, registry tempRegistry) error {
-	registry.AtomicTemps = normalizeTempRegistryPaths(registry.AtomicTemps)
+	registry.AtomicTemps = cleanTempPaths(registry.AtomicTemps, "")
 	var buf bytes.Buffer
 	enc := yaml.NewEncoder(&buf)
 	enc.SetIndent(2)
@@ -332,71 +319,22 @@ func writeTempRegistryLocked(path string, registry tempRegistry) error {
 	return WriteFile(path, buf.Bytes(), Options{Overwrite: true, Mode: 0644, SyncDir: true})
 }
 
-func parseTempRegistryNode(root *yaml.Node) tempRegistry {
-	if root == nil {
-		return tempRegistry{}
-	}
-	node := root
-	if node.Kind == yaml.DocumentNode {
-		if len(node.Content) == 0 {
-			return tempRegistry{}
-		}
-		node = node.Content[0]
-	}
-	if node.Kind != yaml.MappingNode {
-		return tempRegistry{}
-	}
-	for i := 0; i+1 < len(node.Content); i += 2 {
-		key := node.Content[i]
-		value := node.Content[i+1]
-		if key.Kind != yaml.ScalarNode || key.Value != "atomic_temps" || value.Kind != yaml.SequenceNode {
-			continue
-		}
-		paths := make([]string, 0, len(value.Content))
-		for _, item := range value.Content {
-			if item.Kind != yaml.ScalarNode {
-				continue
-			}
-			paths = append(paths, item.Value)
-		}
-		return tempRegistry{AtomicTemps: paths}
-	}
-	return tempRegistry{}
-}
-
-func normalizeTempRegistryPaths(paths []string) []string {
+func cleanTempPaths(paths []string, exclude string) []string {
+	exclude = cleanRegistryPath(exclude)
+	cleaned := make([]string, 0, len(paths))
 	seen := make(map[string]struct{}, len(paths))
-	normalized := make([]string, 0, len(paths))
 	for _, registeredPath := range paths {
 		path := cleanRegistryPath(registeredPath)
-		if path == "" || !IsAtomicTempRegistryPath(path) {
+		if path == "" || path == exclude || !IsAtomicTempRegistryPath(path) {
 			continue
 		}
 		if _, ok := seen[path]; ok {
 			continue
 		}
 		seen[path] = struct{}{}
-		normalized = append(normalized, path)
+		cleaned = append(cleaned, path)
 	}
-	return normalized
-}
-
-func filterTempRegistryPaths(paths []string, removePath string) []string {
-	removePath = cleanRegistryPath(removePath)
-	filtered := make([]string, 0, len(paths))
-	seen := make(map[string]struct{}, len(paths))
-	for _, registeredPath := range paths {
-		path := cleanRegistryPath(registeredPath)
-		if path == "" || path == removePath || !IsAtomicTempRegistryPath(path) {
-			continue
-		}
-		if _, ok := seen[path]; ok {
-			continue
-		}
-		seen[path] = struct{}{}
-		filtered = append(filtered, path)
-	}
-	return filtered
+	return cleaned
 }
 
 func IsAtomicTempRegistryPath(path string) bool {
