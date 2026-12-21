@@ -43,51 +43,82 @@ mainModalOverlay.insertAdjacentHTML('beforeend', /*html*/`
 				<div class="instance-modal-body modal-card-loading-content">
 					<div id="instanceModalPageBasic" class="instance-modal-page active">
 						<div class="field-group">
-							<span>NAME</span>
+							<span>name</span>
+							<div class="file-action-static instance-advanced-note">
+								实例唯一名称, 最大 32 字符
+							</div>
 							<input id="instanceModalName" name="name" type="text" maxlength="32" autocomplete="off" required>
 						</div>
 						<div class="field-group">
-							<span>PATH</span>
+							<span>path</span>
+							<div class="file-action-static instance-advanced-note">
+								实例工作目录, 留空使用 ./instances/
+							</div>
 							<textarea id="instanceModalPath" name="path" class="input auto-textarea auto-textarea-single-line" rows="1" maxlength="4096" spellcheck="false" placeholder=" ./instances/"></textarea>
 						</div>
 						<div class="field-group">
-							<span>START COMMAND</span>
+							<span>command</span>
+							<div class="file-action-static instance-advanced-note">
+								启动命令, 留空启动终端程序, 无终端模式必填
+							</div>
 							<textarea id="instanceModalCommand" name="command" class="input auto-textarea auto-textarea-single-line" rows="1" maxlength="4096" spellcheck="false"></textarea>
 						</div>
-						<div class="inline-config-row">
-							<label class="checkbox-group">
+						<div class="field-group field-group-dynamic-label">
+							<label class="checkbox-group instance-advanced-toggle">
 								<input id="instanceModalAutostart" name="auto_start" type="checkbox">
-								<span>AUTO START</span>
+								<span>auto_start</span>
 							</label>
-							<div class="field-group inline-field-group">
-								<input id="instanceModalStartPriority" name="start_priority" type="number" min="-99999999" max="99999999" step="1" inputmode="numeric" placeholder=" Priority | 1 > 0 > -1">
+							<div class="file-action-static instance-advanced-note">
+								面板启动时自动启动
 							</div>
 						</div>
-						<div class="inline-config-row">
-							<label class="checkbox-group">
+						<div class="field-group">
+							<span>start_priority</span>
+							<div class="file-action-static instance-advanced-note">
+								数值越大越先启动, 留空为 0
+							</div>
+							<input id="instanceModalStartPriority" name="start_priority" type="number" min="-99999999" max="99999999" step="1" inputmode="numeric" placeholder=" Priority | 1 > 0 > -1">
+						</div>
+						<div class="field-group field-group-dynamic-label">
+							<label class="checkbox-group instance-advanced-toggle">
 								<input id="instanceModalAutoRestart" name="auto_restart" type="checkbox">
-								<span>AUTO RESTART</span>
+								<span>auto_restart</span>
 							</label>
-							<div class="field-group inline-field-group">
-								<input id="instanceModalRestartInterval" name="restart_interval" type="number" min="0" max="86400000" step="1" inputmode="numeric" placeholder=" Interval | auto_restart_interval | ms">
+							<div class="file-action-static instance-advanced-note">
+								意外退出后自动重启
 							</div>
 						</div>
-						<div class="instance-group-row">
-							<span>GROUP</span>
+						<div class="field-group">
+							<span>restart_interval</span>
+							<div class="file-action-static instance-advanced-note">
+								重启等待时间, 单位毫秒, 留空用全局值
+							</div>
+							<input id="instanceModalRestartInterval" name="restart_interval" type="number" min="0" max="86400000" step="1" inputmode="numeric" placeholder=" Interval | auto_restart_interval | ms">
+						</div>
+						<div class="field-group">
+							<span>group</span>
+							<div class="file-action-static instance-advanced-note">
+								实例分组, 用于分类和授权
+							</div>
 							<div class="select-wrapper">
 								<select id="instanceModalGroupSelect" name="group_select" autocomplete="off"></select>
 							</div>
-							<span class="placeholder"></span>
 							<input id="instanceModalGroupNew" class="hidden" name="group" type="text" maxlength="32" autocomplete="off" placeholder=" Group name">
 						</div>
 						<div class="field-group">
-							<span>NOTES</span>
+							<span>notes</span>
+							<div class="file-action-static instance-advanced-note">
+								实例备注, 仅面板显示
+							</div>
 							<textarea id="instanceModalNotes" name="notes" class="instance-notes-input" rows="4" maxlength="4096" spellcheck="false" placeholder=" Notes"></textarea>
 						</div>
 					</div>
 					<div id="instanceModalPageAdvanced" class="instance-modal-page">
 						<div class="field-group field-group-dynamic-label">
-							<span>TERMINAL</span>
+							<span>terminal</span>
+							<div class="file-action-static instance-advanced-note">
+								终端类型, 重启实例生效
+							</div>
 							<div class="select-wrapper">
 								<select id="instanceModalTerminal" name="terminal" autocomplete="off">
 									<option value="${terminalMode.PTY_TERMINAL}">PTY_TERMINAL [仿真终端]</option>
@@ -95,18 +126,42 @@ mainModalOverlay.insertAdjacentHTML('beforeend', /*html*/`
 									<option value="${terminalMode.NO_TERMINAL}">NO_TERMINAL [无终端]</option>
 								</select>
 							</div>
+						</div>
+						<div class="field-group instance-stop-command-field">
+							<span>stop_command</span>
 							<div class="file-action-static instance-advanced-note">
-								重启实例以生效
+								停止时发送的命令, ^C 为中断, 留空直接关闭; 无终端模式无效
+							</div>
+							<input id="instanceModalStopCommand" name="stop_command" type="text" autocomplete="off" maxlength="4096" placeholder=" ^C / stop">
+						</div>
+						<div class="field-group instance-cleanup-command-field">
+							<span>cleanup_command</span>
+							<div class="file-action-static instance-advanced-note">
+								停止或意外退出后执行, KILL 时不执行
+							</div>
+							<input id="instanceModalCleanupCommand" name="cleanup_command" type="text" autocomplete="off" maxlength="4096" placeholder=" cleanup after stop">
+						</div>
+						<div class="instance-encoding-row">
+							<div class="field-group instance-encoding-field">
+								<span>input_encoding</span>
+								<div class="file-action-static instance-advanced-note">
+									终端输入编码, 默认 utf-8
+								</div>
+								<div class="select-wrapper"><select id="instanceModalInputEncoding" name="input_encoding" autocomplete="off"></select></div>
+							</div>
+							<div class="field-group instance-encoding-field">
+								<span>output_encoding</span>
+								<div class="file-action-static instance-advanced-note">
+									终端输出编码, 默认 utf-8
+								</div>
+								<div class="select-wrapper"><select id="instanceModalOutputEncoding" name="output_encoding" autocomplete="off"></select></div>
 							</div>
 						</div>
-						<div class="field-group instance-stop-command-field"><span>STOP COMMAND</span><input id="instanceModalStopCommand" name="stop_command" type="text" autocomplete="off" maxlength="4096" placeholder=" ^C / stop"></div>
-						<div class="field-group instance-cleanup-command-field"><span>CLEANUP COMMAND</span><input id="instanceModalCleanupCommand" name="cleanup_command" type="text" autocomplete="off" maxlength="4096" placeholder=" cleanup after stop"></div>
-						<div class="instance-encoding-row">
-							<div class="field-group instance-encoding-field"><span>INPUT ENCODING</span><div class="select-wrapper"><select id="instanceModalInputEncoding" name="input_encoding" autocomplete="off"></select></div></div>
-							<div class="field-group instance-encoding-field"><span>OUTPUT ENCODING</span><div class="select-wrapper"><select id="instanceModalOutputEncoding" name="output_encoding" autocomplete="off"></select></div></div>
-						</div>
 						<div class="field-group">
-							<span>ACCESS LINKS</span>
+							<span>access_links</span>
+							<div class="file-action-static instance-advanced-note">
+								每行一个, 支持 名称: 内容 或 名称: 网址, # 为注释
+							</div>
 							<textarea id="instanceModalAccessLinks" name="access_links" class="instance-access-links-input" rows="4" maxlength="2048" spellcheck="false" placeholder="# Comment&#10;http://127.0.0.1:80&#10;Docs: http://127.0.0.1:80/docs&#10;Link: 127.0.0.1:80"></textarea>
 						</div>
 					</div>
@@ -115,10 +170,13 @@ mainModalOverlay.insertAdjacentHTML('beforeend', /*html*/`
 							<button id="instanceTaskHelpToggle" class="btn instance-task-help-toggle" type="button">HELP</button>
 							<button id="instanceTaskAdd" class="btn" type="button">ADD TASK</button>
 						</div>
+						<div class="file-action-static instance-advanced-note">
+							最多 512 个任务, 点击 HELP 查看字段和 Cron 语法说明
+						</div>
 						<div id="instanceTasksList" class="instance-tasks-list"></div>
 					</div>
 					<div id="instanceModalPageDelete" class="instance-modal-page">
-						<div class="field-group"><span>PATH</span><div id="instanceDeletePath" class="file-action-static"></div></div>
+						<div class="field-group"><span>path</span><div id="instanceDeletePath" class="file-action-static"></div></div>
 						<div class="field-group field-group-dynamic-label">
 							<span>DELETE INSTANCE</span>
 							<div class="file-action-static file-delete-warning">
@@ -148,6 +206,23 @@ mainModalOverlay.insertAdjacentHTML('beforeend', /*html*/`
 			</div>
 			<div class="modal-form">
 				<div class="instance-tasks-help-content">
+					<table>
+						<thead>
+							<tr>
+								<th align="left">字段</th>
+								<th align="left">说明</th>
+							</tr>
+						</thead>
+						<tbody>
+							<tr><td><code>enabled</code></td><td>是否启用任务</td></tr>
+							<tr><td><code>name</code></td><td>任务名称</td></tr>
+							<tr><td><code>expr</code></td><td>Cron 表达式, 5 段: 分 时 日 月 周</td></tr>
+							<tr><td><code>action</code></td><td>start / stop / restart / command</td></tr>
+							<tr><td><code>command</code></td><td>start / restart 可替代启动命令, command 发送终端输入</td></tr>
+							<tr><td><code>use_kill_stop</code></td><td>stop / restart 时使用 KILL</td></tr>
+							<tr><td><code>strict_restart</code></td><td>仅运行中重启, 停止时不启动</td></tr>
+						</tbody>
+					</table>
 					<table>
 						<thead>
 							<tr>

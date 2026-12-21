@@ -1506,6 +1506,14 @@ button:active,
     color: var(--text-subtle-color);
 }
 
+.panel-settings-page .field-group > span,
+.panel-settings-page .checkbox-group > span,
+.user-manage-page .field-group > span,
+.instance-modal-page .field-group > span,
+.instance-modal-page .checkbox-group > span {
+	color: var(--text-color);
+}
+
 .input {
 	padding: 7px 2px 7px 12px;
 	max-height: 20vh;
@@ -1546,43 +1554,6 @@ textarea {
     gap: 10px;
     font-size: 0.8rem;
     color: var(--text-subtle-color);
-}
-
-.inline-field-group {
-    flex: 1;
-    min-width: 0;
-}
-
-.inline-field-group input {
-    width: 100%;
-}
-
-.inline-config-row {
-    display: flex;
-    align-items: center;
-    gap: 16px;
-}
-
-.inline-config-row .checkbox-group {
-    min-height: 40px;
-    flex: 0 0 auto;
-	width: 120px;
-}
-
-.inline-config-row .inline-field-group input {
-	padding: 5px 12px;
-}
-
-@media (max-width: 768px) {
-    .inline-config-row {
-        flex-direction: column;
-        align-items: stretch;
-        gap: 10px;
-    }
-
-    .inline-config-row .checkbox-group {
-        min-height: 0;
-    }
 }
 
 .modal-actions {
@@ -2063,10 +2034,6 @@ textarea {
 	display: none;
 }
 
-.instance-group-row .placeholder:has(+ .hidden) {
-	display: none;
-}
-
 #instanceModalPageAdvanced:has(#instanceModalTerminal option[value="1"]:checked) .instance-stop-command-field,
 #instanceModalPageAdvanced:has(#instanceModalTerminal option[value="1"]:checked) .instance-encoding-row {
 	display: none;
@@ -2181,9 +2148,16 @@ textarea {
 	padding: 0 2px;
 }
 
-.instance-advanced-note {
-	line-height: 1.6;
-	color: var(--text-faint-color);
+.file-action-static.instance-advanced-note {
+	display: block;
+	min-height: 0;
+	margin-top: -4px;
+	padding-bottom: 0;
+	border-bottom: none;
+	line-height: 1.5;
+	font-size: 0.72rem;
+	color: var(--text-subtle-color);
+	word-break: break-word;
 }
 
 .instance-encoding-row {
@@ -2212,27 +2186,6 @@ textarea {
 		grid-template-columns: 1fr;
 		gap: 12px;
 	}
-}
-
-.instance-group-row {
-	display: grid;
-	grid-template-columns: auto minmax(0, 1fr);
-	gap: 12px;
-	font-size: 0.8rem;
-	color: var(--text-subtle-color);
-}
-
-.instance-group-row span {
-	padding: 6px 0;
-}
-
-.instance-group-row select {
-	width: 100%;
-}
-
-.instance-group-row input {
-	padding: 5px 12px;
-	height: 28.4px;
 }
 
 .file-action-static {

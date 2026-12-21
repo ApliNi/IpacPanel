@@ -199,7 +199,7 @@ export const buildTaskRow = (task = {}) => {
 	useKillStopInput.type = 'checkbox';
 
 	const useKillStopText = document.createElement('span');
-	useKillStopText.textContent = 'USE KILL STOP';
+	useKillStopText.textContent = 'use_kill_stop';
 	useKillStopLabel.append(useKillStopInput, useKillStopText);
 
 	const strictRestartLabel = document.createElement('label');
@@ -211,7 +211,7 @@ export const buildTaskRow = (task = {}) => {
 	strictRestartInput.type = 'checkbox';
 
 	const strictRestartText = document.createElement('span');
-	strictRestartText.textContent = 'STRICT RESTART';
+	strictRestartText.textContent = 'strict_restart';
 	strictRestartLabel.append(strictRestartInput, strictRestartText);
 
 	const stopOptions = document.createElement('div');
@@ -235,7 +235,7 @@ export const buildTaskRow = (task = {}) => {
 	label.title = 'enabled';
 
 	const labelText = document.createElement('span');
-	labelText.textContent = 'ON';
+	labelText.textContent = 'enabled';
 	label.append(enabledInput, labelText);
 	actions.appendChild(label);
 

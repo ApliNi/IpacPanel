@@ -39,44 +39,68 @@ mainModalOverlay.insertAdjacentHTML('beforeend', /*html*/`
 				</div>
 				<form id="panelSettingsOptionsPage" class="panel-settings-page modal-card-loading-content active" novalidate>
 					<div class="field-group">
-						<span>WEB TITLE</span>
+						<span>web_title</span>
+						<div class="file-action-static instance-advanced-note">
+							面板和浏览器标签页标题
+						</div>
 						<input id="panelSettingsWebTitle" type="text" autocomplete="off" maxlength="${InputValidation.settings.limits.webTitle}" placeholder="IpacPanel">
 					</div>
 					<div class="field-group">
-						<span>LISTEN</span>
+						<span>listen</span>
+						<div class="file-action-static instance-advanced-note">
+							监听地址, 如 127.0.0.1:25555
+						</div>
 						<input id="panelSettingsListen" type="text" autocomplete="off" maxlength="${InputValidation.settings.limits.listen}" placeholder=" 127.0.0.1:25555">
 					</div>
 					<div class="field-group">
-						<span>HISTORY SIZE</span>
+						<span>history_size</span>
+						<div class="file-action-static instance-advanced-note">
+							终端历史大小, 单位 KB, 范围 2-65536
+						</div>
 						<input id="panelSettingsHistorySize" type="number" min="2" max="65536" step="1" autocomplete="off" placeholder=" 27 KB">
 					</div>
 					<div class="field-group">
-						<span>AUTO START INTERVAL</span>
+						<span>auto_start_interval</span>
+						<div class="file-action-static instance-advanced-note">
+							自动启动实例间隔, 单位毫秒
+						</div>
 						<input id="panelSettingsAutoStartInterval" type="number" min="0" max="86400000" step="1" autocomplete="off" placeholder=" 200 ms">
 					</div>
 					<div class="field-group">
-						<span>AUTO RESTART INTERVAL</span>
+						<span>auto_restart_interval</span>
+						<div class="file-action-static instance-advanced-note">
+							自动重启等待时间, 单位毫秒, 可被实例覆盖
+						</div>
 						<input id="panelSettingsAutoRestartInterval" type="number" min="0" max="86400000" step="1" autocomplete="off" placeholder=" 1000 ms">
 					</div>
 					<div class="field-group">
-						<span>INSTANCE UPDATE DIR</span>
+						<span>instance_update_staging_dir</span>
+						<div class="file-action-static instance-advanced-note">
+							启动前覆盖到实例目录的更新目录名
+						</div>
 						<input id="panelSettingsInstanceUpdateStagingDir" type="text" autocomplete="off" maxlength="${InputValidation.settings.limits.instanceUpdateStagingDir}" placeholder=" !InstanceUpdate">
 					</div>
 					<div class="field-group field-group-dynamic-label">
 						<label class="checkbox-group instance-advanced-toggle">
 							<input id="panelSettingsInstanceUpdateAutoCreate" type="checkbox" autocomplete="off">
-							<span>AUTO CREATE UPDATE DIR</span>
+							<span>instance_update_auto_create</span>
 						</label>
-					</div>
-					<div class="field-group">
-						<span>TASK TIMEZONE</span>
-						<input id="panelSettingsTaskTimezone" type="text" autocomplete="off" maxlength="${InputValidation.settings.limits.taskTimezone}" placeholder=" Asia/Shanghai">
 						<div class="file-action-static instance-advanced-note">
-							留空使用系统本地时区, 填写 IANA 时区 ID
+							创建实例时自动创建更新目录
 						</div>
 					</div>
 					<div class="field-group">
-						<span>TRUSTED PROXY IPS</span>
+						<span>task_timezone</span>
+						<div class="file-action-static instance-advanced-note">
+							计划任务时区, 留空使用系统时区
+						</div>
+						<input id="panelSettingsTaskTimezone" type="text" autocomplete="off" maxlength="${InputValidation.settings.limits.taskTimezone}" placeholder=" Asia/Shanghai">
+					</div>
+					<div class="field-group">
+						<span>trusted_proxy_ips</span>
+						<div class="file-action-static instance-advanced-note">
+							每行一个可信代理 IP, 仅代理可控时填写
+						</div>
 						<textarea id="panelSettingsTrustedProxyIps" rows="4" spellcheck="false" autocomplete="off" maxlength="${InputValidation.settings.limits.trustedProxyIpsCount * (InputValidation.settings.limits.trustedProxyIp + 1)}" placeholder=" 127.0.0.1"></textarea>
 					</div>
 					<div class="modal-actions modal-actions-split">
@@ -91,20 +115,26 @@ mainModalOverlay.insertAdjacentHTML('beforeend', /*html*/`
 					<div class="field-group field-group-dynamic-label">
 						<label class="checkbox-group instance-advanced-toggle">
 							<input id="panelSettingsMetricsEnabled" type="checkbox" autocomplete="off">
-							<span>ENABLED METRICS</span>
+							<span>metrics.enabled</span>
 						</label>
+						<div class="file-action-static instance-advanced-note">
+							启用仪表板并采集性能数据
+						</div>
 					</div>
 					<div class="field-group field-group-dynamic-label">
 						<label class="checkbox-group instance-advanced-toggle">
 							<input id="panelSettingsMetricsPublicDashboard" type="checkbox" autocomplete="off">
-							<span>PUBLIC DASHBOARD</span>
+							<span>metrics.public_dashboard</span>
 						</label>
 						<div class="file-action-static instance-advanced-note">
 							允许未登录访问仪表板
 						</div>
 					</div>
 					<div class="field-group">
-						<span>STORAGE MODE</span>
+						<span>metrics.storage_mode</span>
+						<div class="file-action-static instance-advanced-note">
+							memory 仅内存, sqlite 持久化
+						</div>
 						<div class="select-wrapper">
 							<select id="panelSettingsMetricsStorageMode" autocomplete="off">
 								<option value="memory">MEMORY</option>
@@ -113,34 +143,37 @@ mainModalOverlay.insertAdjacentHTML('beforeend', /*html*/`
 						</div>
 					</div>
 					<div id="panelSettingsMetricsMemoryGroup" class="field-group">
-						<span>MEMORY MAX MIN</span>
+						<span>metrics.memory_max_min</span>
+						<div class="file-action-static instance-advanced-note">
+							memory 模式最长保留时间, 单位分钟
+						</div>
 						<input id="panelSettingsMetricsMemoryMaxMin" type="number" min="1" max="10080" step="1" autocomplete="off" placeholder=" 30 min">
 					</div>
 					<div id="panelSettingsMetricsSqliteGroup" class="field-group hidden">
-						<span>SQLITE MAX STORAGE DAY</span>
+						<span>metrics.sqlite_max_day</span>
+						<div class="file-action-static instance-advanced-note">
+							超过该天数的数据会被删除, 0 不清理
+						</div>
 						<input id="panelSettingsMetricsSqliteMaxDay" type="number" min="0" max="36500" step="1" autocomplete="off" placeholder=" 7 day">
+						<span>metrics.sqlite_compact_after_day</span>
 						<div class="file-action-static instance-advanced-note">
-							设置为 0 将不会清理旧数据
+							超过该天数的数据会降采样压缩, 0 不压缩
 						</div>
-						<span>SQLITE COMPACT AFTER DAY</span>
 						<input id="panelSettingsMetricsSqliteCompactAfterDay" type="number" min="0" max="36500" step="1" autocomplete="off" placeholder=" 2 day">
-						<div class="file-action-static instance-advanced-note">
-							设置为 0 将不会压缩数据
-						</div>
 					</div>
 					<div class="field-group">
-						<span>DISK DEVICE FILTER</span>
+						<span>metrics.disk_device_filter</span>
+						<div class="file-action-static instance-advanced-note">
+							每行一个磁盘名, ! 开头排除, 忽略大小写
+						</div>
 						<textarea id="panelSettingsMetricsDiskDeviceFilter" rows="5" spellcheck="false" autocomplete="off"></textarea>
-						<div class="file-action-static instance-advanced-note">
-							每行填写磁盘名以包含设备, 使用 "!" 开头以排除设备
-						</div>
 					</div>
 					<div class="field-group">
-						<span>NETWORK DEVICE FILTER</span>
-						<textarea id="panelSettingsMetricsNetworkDeviceFilter" rows="5" spellcheck="false" autocomplete="off"></textarea>
+						<span>metrics.network_device_filter</span>
 						<div class="file-action-static instance-advanced-note">
-							每行填写网卡名以包含设备, 使用 "!" 开头以排除设备
+							每行一个网卡名, ! 开头排除, 忽略大小写
 						</div>
+						<textarea id="panelSettingsMetricsNetworkDeviceFilter" rows="5" spellcheck="false" autocomplete="off"></textarea>
 					</div>
 					<div class="modal-actions modal-actions-split">
 						<span id="panelSettingsMetricsStatus" aria-live="polite"></span>
@@ -154,21 +187,33 @@ mainModalOverlay.insertAdjacentHTML('beforeend', /*html*/`
 					<div class="field-group field-group-dynamic-label">
 						<label class="checkbox-group instance-advanced-toggle">
 							<input id="panelSettingsWebEnableHttps" type="checkbox" autocomplete="off">
-							<span>ENABLE HTTPS</span>
+							<span>web.enable_https</span>
 						</label>
+						<div class="file-action-static instance-advanced-note">
+							启用 HTTPS, 需配置公钥和私钥
+						</div>
 					</div>
 					<div class="field-group field-group-dynamic-label">
 						<label class="checkbox-group instance-advanced-toggle">
 							<input id="panelSettingsWebForceHttps" type="checkbox" autocomplete="off">
-							<span>FORCE HTTPS</span>
+							<span>web.force_https</span>
 						</label>
+						<div class="file-action-static instance-advanced-note">
+							强制跳转 HTTPS
+						</div>
 					</div>
 					<div class="field-group">
-						<span>HTTPS PRIVATE KEY PATH</span>
+						<span>web.private_key_path</span>
+						<div class="file-action-static instance-advanced-note">
+							HTTPS 私钥文件路径
+						</div>
 						<input id="panelSettingsWebPrivateKeyPath" type="text" autocomplete="off" maxlength="${InputValidation.settings.limits.webPrivateKeyPath}" placeholder=" ./data/cert/key">
 					</div>
 					<div class="field-group">
-						<span>HTTPS PUBLIC KEY PATH</span>
+						<span>web.public_key_path</span>
+						<div class="file-action-static instance-advanced-note">
+							HTTPS 公钥证书路径
+						</div>
 						<input id="panelSettingsWebPublicKeyPath" type="text" autocomplete="off" maxlength="${InputValidation.settings.limits.webPublicKeyPath}" placeholder=" ./data/cert/pem">
 					</div>
 					<div class="modal-actions modal-actions-split">
@@ -183,25 +228,25 @@ mainModalOverlay.insertAdjacentHTML('beforeend', /*html*/`
 					<div class="field-group field-group-dynamic-label">
 						<label class="checkbox-group instance-advanced-toggle">
 							<input id="panelSettingsPowEnabled" type="checkbox" autocomplete="off">
-							<span>ENABLED POW</span>
+							<span>pow.enabled</span>
 						</label>
 						<div class="file-action-static instance-advanced-note">
-							服务端使用陷门模幂验证, 常数内存, 无全局限速
+							登录时启用 POW 验证, 增加暴力破解成本
 						</div>
 					</div>
 					<div class="field-group">
-						<span>STEPS</span>
+						<span>pow.steps</span>
+						<div class="file-action-static instance-advanced-note">
+							顺序平方次数 (100000-5000000), 过低会削弱防护
+						</div>
 						<input id="panelSettingsPowSteps" type="number" min="100000" max="5000000" step="10000" autocomplete="off" placeholder=" 1250000">
-						<div class="file-action-static instance-advanced-note">
-							客户端顺序平方次数, 默认约 1.6 秒; 过低会削弱防护
-						</div>
 					</div>
 					<div class="field-group">
-						<span>TIMESTAMP MAX SKEW</span>
-						<input id="panelSettingsPowTimestampMaxSkew" type="number" min="10" max="300" step="1" autocomplete="off" placeholder=" 60 s">
+						<span>pow.timestamp_max_skew</span>
 						<div class="file-action-static instance-advanced-note">
-							设置过小可能导致无法登录
+							时间戳有效窗口, 单位秒 (10-300)
 						</div>
+						<input id="panelSettingsPowTimestampMaxSkew" type="number" min="10" max="300" step="1" autocomplete="off" placeholder=" 60 s">
 					</div>
 					<div class="modal-actions modal-actions-split">
 						<span id="panelSettingsPowStatus" aria-live="polite"></span>
@@ -215,10 +260,10 @@ mainModalOverlay.insertAdjacentHTML('beforeend', /*html*/`
 					<div class="field-group field-group-dynamic-label">
 						<label class="checkbox-group instance-advanced-toggle">
 							<input id="panelSettingsDebugEnabled" type="checkbox" autocomplete="off">
-							<span>ENABLED DEBUG</span>
+							<span>debug</span>
 						</label>
 						<div class="file-action-static instance-advanced-note">
-							显示调试日志, 启用后可能影响性能
+							输出 IPC 调试日志, 可能影响性能
 						</div>
 					</div>
 					<div class="field-group">
@@ -252,6 +297,9 @@ mainModalOverlay.insertAdjacentHTML('beforeend', /*html*/`
 							<input id="controllerUpdateReplaceMode" type="checkbox" autocomplete="off">
 							<span>同时更新守护进程且不重启</span>
 						</label>
+						<div class="file-action-static instance-advanced-note">
+							跳过版本校验, 同时替换守护进程且不重启管理进程
+						</div>
 					</div>
 						<div id="controllerUpdateProgressWrap" class="file-upload-item hidden">
 							<div class="file-upload-item-head">
@@ -276,16 +324,25 @@ mainModalOverlay.insertAdjacentHTML('beforeend', /*html*/`
 					</div>
 				<form id="userManagePageMe" class="user-manage-page user-manage-page-me modal-card-loading-content" novalidate>
 					<div class="field-group">
-						<span>NAME</span>
+						<span>user</span>
+						<div class="file-action-static instance-advanced-note">
+							登录用户名, 需唯一
+						</div>
 						<input id="userManageMeName" type="text" maxlength="32" autocomplete="off">
 					</div>
 					<div class="user-manage-pass-row">
 						<div class="field-group user-manage-pass-field">
-							<span>PASSWORD</span>
+							<span>pass</span>
+							<div class="file-action-static instance-advanced-note">
+								新密码, 留空不修改, 修改后需重新登录
+							</div>
 							<input id="userManageMePass" type="password" maxlength="4096" autocomplete="new-password" placeholder=" Empty to keep">
 						</div>
 						<div class="field-group user-manage-pass-confirm">
-							<span>CONFIRM PASSWORD</span>
+							<span>pass (confirm)</span>
+							<div class="file-action-static instance-advanced-note">
+								再次输入新密码
+							</div>
 							<input id="userManageMePass2" type="password" maxlength="4096" autocomplete="new-password" placeholder=" Repeat password">
 						</div>
 					</div>
@@ -308,25 +365,40 @@ mainModalOverlay.insertAdjacentHTML('beforeend', /*html*/`
 				</div>
 				<form id="userManagePageEdit" class="user-manage-page user-manage-page-edit modal-card-loading-content" novalidate>
 					<div class="field-group">
-						<span>USER</span>
+						<span>user (select)</span>
+						<div class="file-action-static instance-advanced-note">
+							选择要编辑的用户
+						</div>
 						<div class="select-wrapper"><select id="userManageEditSelect" autocomplete="off"></select></div>
 					</div>
 					<div class="user-manage-user-pass-row">
 						<div class="field-group">
-							<span>NAME</span>
+							<span>user</span>
+							<div class="file-action-static instance-advanced-note">
+								登录用户名, 需唯一
+							</div>
 							<input id="userManageEditName" type="text" maxlength="32" autocomplete="off">
 						</div>
 						<div class="field-group">
-							<span>PASSWORD</span>
+							<span>pass</span>
+							<div class="file-action-static instance-advanced-note">
+								新密码, 留空不修改
+							</div>
 							<input id="userManageEditPass" type="password" maxlength="4096" autocomplete="new-password" placeholder=" Empty to keep">
 						</div>
 					</div>
 					<div class="field-group">
-						<span>PERM</span>
+						<span>perm</span>
+						<div class="file-action-static instance-advanced-note">
+							[7] ADMIN 管理员, [2] USER 普通用户, [0] DISABLE 禁用
+						</div>
 						<div class="select-wrapper"><select id="userManageEditPerm" autocomplete="off"></select></div>
 					</div>
 					<div class="field-group field-group-dynamic-label">
-						<span>ALLOW GROUPS</span>
+						<span>allow_groups</span>
+						<div class="file-action-static instance-advanced-note">
+							每行一个分组名, 仅普通用户生效
+						</div>
 						<div class="user-manage-scope-row">
 							<div class="select-wrapper">
 								<select id="userManageEditGroupAdd" autocomplete="off"></select>
@@ -336,7 +408,10 @@ mainModalOverlay.insertAdjacentHTML('beforeend', /*html*/`
 						<textarea id="userManageEditGroups" rows="3" maxlength="${USER_SCOPE_TEXT_MAX_LENGTH}" placeholder=" one per line"></textarea>
 					</div>
 					<div class="field-group field-group-dynamic-label">
-						<span>ALLOW INSTANCES</span>
+						<span>allow_instances</span>
+						<div class="file-action-static instance-advanced-note">
+							每行一个实例名, 仅普通用户生效
+						</div>
 						<div class="user-manage-scope-row">
 							<div class="select-wrapper">
 								<select id="userManageEditInstanceAdd" autocomplete="off"></select>
