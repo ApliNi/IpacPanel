@@ -657,7 +657,11 @@ const saveMe = async () => {
 		if (dom.mePass) dom.mePass.value = '';
 		if (dom.mePass2) dom.mePass2.value = '';
 		updatePassConfirmVisibility();
-		if (nameChanged || passChanged) {
+		if (passChanged) {
+			clearAllStoredDataAndEnterUnauthorizedState();
+			return;
+		}
+		if (nameChanged) {
 			await performLogoutAndRedirect();
 		}
 	});
