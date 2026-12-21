@@ -7,6 +7,7 @@ const (
 	InstanceNameInvalidChars  = "实例名称包含非法字符"
 	InstanceNameRequired      = "实例名称不能为空"
 	UserNameTooLong           = "用户名最多包含 32 个字符"
+	UserNameInvalidChars      = "用户名包含空白或控制字符"
 	UserNameDuplicate         = "用户名重复"
 	InstanceConfigRequired    = "实例配置不能为空"
 	PathTooLong               = "路径最多包含 4096 个字符"
@@ -62,8 +63,8 @@ const (
 
 	InvalidTokenLength                          = "令牌长度无效"
 	InvalidPasswordLength                       = "密码长度无效"
-	UserEmptyPasswordLoginDisabledLogFmt        = "用户 %s 密码为空, 已禁止登录"
-	UserPlainPasswordTooLongLoginDisabledLogFmt = "用户 %s 明文密码超过长度限制"
+	UserEmptyPasswordLoginDisabledLogFmt        = "用户 %q 密码为空, 已禁止登录"
+	UserPlainPasswordTooLongLoginDisabledLogFmt = "用户 %q 明文密码超过长度限制"
 
 	SettingsWebTitleTooLong                    = "WEB TITLE 最多包含 32 个字符"
 	SettingsWebTitleInvalidChars               = "WEB TITLE 包含非法字符"

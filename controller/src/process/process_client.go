@@ -398,6 +398,21 @@ func (sp *InstanceProcess) DetachAndCloseAllClients() {
 	sp.Mu.Unlock()
 	sp.closeDetachedClients(clients)
 }
+
+// ClientsSnapshot 返回当前终端连接快照, 供调用方重新校验权限.
+func (sp *InstanceProcess) ClientsSnapshot() []*WSClient {
+	if sp == nil {
+		return nil
+	}
+	sp.outputMu.Lock()
+	defer sp.outputMu.Unlock()
+	clients := make([]*WSClient, 0, len(sp.Clients))
+	for client := range sp.Clients {
+		clients = append(clients, client)
+	}
+	return clients
+}
+
 func (sp *InstanceProcess) DisconnectClientsByUser(user string) {
 	if sp == nil || strings.TrimSpace(user) == "" {
 		return

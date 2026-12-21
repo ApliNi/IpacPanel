@@ -83,11 +83,13 @@ func HandleApiGroupUpdate(w http.ResponseWriter, r *http.Request) {
 	updated := 0
 	fromExists := false
 	toExistsBefore := false
+	changedInstances := make([]string, 0)
 	for i := range savedCfg.Instances {
 		g := cfg.NormalizeGroupNameForStorage(savedCfg.Instances[i].Group)
 		if g == fromKey {
 			fromExists = true
 			savedCfg.Instances[i].Group = to
+			changedInstances = append(changedInstances, savedCfg.Instances[i].Name)
 			updated += 1
 			continue
 		}
@@ -164,6 +166,9 @@ func HandleApiGroupUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	for _, name := range changedInstances {
+		disconnectInstanceClientsLosingAccess(name)
+	}
 	BroadcastInstanceListUpdates()
 	web.WriteOK(w, map[string]int{"updated": updated})
 }

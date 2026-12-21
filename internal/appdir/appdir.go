@@ -3,40 +3,50 @@
 package appdir
 
 import (
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
 )
 
-// Detect 返回应用根目录: 优先当前工作目录, 其次可执行文件所在目录.
+// Detect 返回应用根目录: 优先可执行文件所在目录, 源码结构下回退到当前工作目录.
+// 不信任任意工作目录中的 data 目录, 避免从可写目录启动时被预置的配置接管.
 func Detect() string {
-	wd, err := os.Getwd()
-	if err == nil {
-		wd = strings.TrimSpace(wd)
-		if wd != "" {
-			wd = filepath.Clean(wd)
-			if looksLikeBaseDir(wd) {
-				return wd
-			}
-		}
+	exeDir := executableDir()
+	wd := workingDir()
+	root := detectRoot(exeDir, wd)
+	if !sameDir(root, wd) && hasDataConfig(wd) {
+		log.Printf("工作目录 %q 下存在面板数据, 当前应用根目录为 %q, 请确认数据位置", wd, root)
 	}
+	return root
+}
 
-	exePath, err := os.Executable()
-	if err == nil {
-		if resolved, resolveErr := filepath.EvalSymlinks(exePath); resolveErr == nil {
-			exePath = resolved
-		}
-		dir := strings.TrimSpace(filepath.Dir(exePath))
-		if dir != "" {
-			dir = filepath.Clean(dir)
-			if looksLikeBaseDir(dir) {
-				return dir
-			}
-			return dir
-		}
+func sameDir(a string, b string) bool {
+	if a == b {
+		return true
+	}
+	if a == "" || b == "" {
+		return false
+	}
+	resolved, err := filepath.EvalSymlinks(b)
+	if err != nil {
+		return false
+	}
+	return a == filepath.Clean(resolved)
+}
+
+func detectRoot(exeDir string, wd string) string {
+	if exeDir != "" && looksLikeBaseDir(exeDir) {
+		return exeDir
+	}
+	if looksLikeSourceTree(wd) {
+		return wd
+	}
+	if exeDir != "" {
+		return exeDir
 	}
 	if wd != "" {
-		return filepath.Clean(wd)
+		return wd
 	}
 	return "."
 }
@@ -53,16 +63,52 @@ func Resolve(root string, path string) string {
 	return filepath.Clean(filepath.Join(root, path))
 }
 
-func looksLikeBaseDir(dir string) bool {
+func workingDir() string {
+	wd, err := os.Getwd()
+	if err != nil {
+		return ""
+	}
+	return cleanDir(wd)
+}
+
+func executableDir() string {
+	exePath, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	if resolved, resolveErr := filepath.EvalSymlinks(exePath); resolveErr == nil {
+		exePath = resolved
+	}
+	return cleanDir(filepath.Dir(exePath))
+}
+
+func cleanDir(dir string) string {
 	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return ""
+	}
+	return filepath.Clean(dir)
+}
+
+func looksLikeBaseDir(dir string) bool {
+	return looksLikeSourceTree(dir) || hasDataConfig(dir)
+}
+
+func hasDataConfig(dir string) bool {
 	if dir == "" {
 		return false
 	}
-	dir = filepath.Clean(dir)
-	if pathExists(filepath.Join(dir, "data")) {
-		return true
+	for _, name := range []string{"config.yml", "auth.yml", "instances.yml"} {
+		if pathExists(filepath.Join(dir, "data", name)) {
+			return true
+		}
 	}
-	if !pathExists(filepath.Join(dir, "go.mod")) {
+	return false
+}
+
+func looksLikeSourceTree(dir string) bool {
+	dir = strings.TrimSpace(dir)
+	if dir == "" || !pathExists(filepath.Join(dir, "go.mod")) {
 		return false
 	}
 	return pathExists(filepath.Join(dir, "controller", "src")) || pathExists(filepath.Join(dir, "src"))

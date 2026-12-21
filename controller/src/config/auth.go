@@ -41,17 +41,34 @@ func HashPassword(password string) (string, error) {
 	return storedHashPrefix + storedPasswordV2Prefix + string(hash), nil
 }
 
-func compareStoredPassword(stored string, password string) bool {
+// IsStoredPasswordHash 判断存储值是否为可校验的 HASH/P2/ bcrypt 哈希.
+func IsStoredPasswordHash(stored string) bool {
 	stored = strings.TrimSpace(stored)
 	if !strings.HasPrefix(stored, storedHashPrefix+storedPasswordV2Prefix) {
 		return false
 	}
+	return IsBcryptHash(strings.TrimSpace(strings.TrimPrefix(stored, storedHashPrefix+storedPasswordV2Prefix)))
+}
+
+func compareStoredPassword(stored string, password string) bool {
+	if !IsStoredPasswordHash(stored) {
+		return false
+	}
+	stored = strings.TrimSpace(stored)
 	hash := strings.TrimSpace(strings.TrimPrefix(stored, storedHashPrefix+storedPasswordV2Prefix))
-	return IsBcryptHash(hash) && bcrypt.CompareHashAndPassword([]byte(hash), prehashPassword(password)) == nil
+	return bcrypt.CompareHashAndPassword([]byte(hash), prehashPassword(password)) == nil
 }
 
 func CheckPassword(stored string, password string) bool {
 	return compareStoredPassword(stored, password)
+}
+
+// dummyStoredPassword 是格式合法的固定 bcrypt 哈希, 用于用户名不存在时执行等价的密码校验.
+const dummyStoredPassword = storedHashPrefix + storedPasswordV2Prefix + "$2a$10$W39aKMgZTsqKWHraZTh8uOwGM70haLP7VaM10AXieyKK128zadXLK"
+
+// VerifyDummyPassword 对任意密码执行一次与真实账户一致的 bcrypt 比较, 使登录耗时与用户名是否存在无关.
+func VerifyDummyPassword(password string) {
+	_ = compareStoredPassword(dummyStoredPassword, password)
 }
 
 func NormalizeAuthUserPasswords(users []AuthUser) (bool, error) {

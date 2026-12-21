@@ -277,7 +277,7 @@ func formatWebAccessLog(r *http.Request, state *requestLogState, statusCode int,
 			message = strings.TrimSpace(state.errorDetail)
 		}
 	}
-	line := fmt.Sprintf("[WEB] [%s] %s - %q %d", username, strings.TrimSpace(ip), requestLine, statusCode)
+	line := fmt.Sprintf("[WEB] [%q] %s - %q %d", username, strings.TrimSpace(ip), requestLine, statusCode)
 	if message != "" {
 		line += " " + message
 	}

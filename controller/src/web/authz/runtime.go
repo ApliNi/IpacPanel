@@ -3,7 +3,6 @@ package authz
 import (
 	"net/http"
 	"strings"
-	"unicode"
 
 	cfg "IpacPanel/controller/src/config"
 )
@@ -73,10 +72,7 @@ func FindAuthUserLocked(username string) (*cfg.AuthUser, bool) {
 
 func NormalizeUsername(u string) string {
 	u = strings.TrimSpace(u)
-	if u == "" {
-		return ""
-	}
-	if strings.IndexFunc(u, unicode.IsSpace) >= 0 {
+	if u == "" || cfg.ValidateUserName(u) != nil {
 		return ""
 	}
 	return u

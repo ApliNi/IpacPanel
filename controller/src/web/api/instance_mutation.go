@@ -258,6 +258,7 @@ func HandleApiInstanceUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result := cfg.RunMutationPostCommit(plan)
+	disconnectInstanceClientsLosingAccess(instanceConfig.Name)
 	BroadcastInstanceListUpdates()
 	if !reportMutationResult(w, result) {
 		return

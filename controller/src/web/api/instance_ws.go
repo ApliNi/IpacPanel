@@ -40,6 +40,35 @@ func parseInstanceWSControlFrame(rawMsg []byte) (instanceWSRequest, error) {
 	return request, nil
 }
 
+// disconnectInstanceClientsLosingAccess 关闭已无权访问该实例的终端连接.
+func disconnectInstanceClientsLosingAccess(instanceName string) {
+	sp, ok := process.Get(strings.TrimSpace(instanceName))
+	if !ok || sp == nil {
+		return
+	}
+	name := sp.InstanceSnapshot().Name
+	for _, client := range sp.ClientsSnapshot() {
+		if client == nil {
+			continue
+		}
+		principal, ok := authz.PrincipalFromUsername(client.User)
+		if !ok || !authz.Authorizer.CanAccessInstance(principal, name) {
+			_ = client.Close()
+		}
+	}
+}
+
+func instanceAccessAllowed(username string, sp *process.InstanceProcess) bool {
+	if sp == nil {
+		return false
+	}
+	principal, ok := authz.PrincipalFromUsername(username)
+	if !ok {
+		return false
+	}
+	return authz.Authorizer.CanAccessInstance(principal, sp.InstanceSnapshot().Name)
+}
+
 func disconnectUserWS(username string) {
 	user := strings.TrimSpace(username)
 	if user == "" {
@@ -106,6 +135,9 @@ func HandleApiInstanceWs(w http.ResponseWriter, r *http.Request) {
 	for {
 		messageType, rawMsg, err := conn.ReadMessage()
 		if err != nil {
+			break
+		}
+		if !instanceAccessAllowed(username, sp) {
 			break
 		}
 		switch messageType {

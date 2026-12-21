@@ -21,8 +21,6 @@ func loginFailureDelay() {
 	time.Sleep(time.Duration(ms) * time.Millisecond)
 }
 
-const dummyBcryptHash = "$2a$10$7EqJtq98hPqEX7fNZaFWoOhi5wJkR.u44G25m/xL60/1G/o.K.XWy"
-
 type loginRequest struct {
 	User string               `json:"user"`
 	Pass string               `json:"pass"`
@@ -78,13 +76,17 @@ func HandleApiAuthLogin(w http.ResponseWriter, r *http.Request) {
 	cfg.ManagerMu.RLock()
 	u, ok := authz.FindAuthUserLocked(username)
 	cfg.ManagerMu.RUnlock()
-	userPass := dummyBcryptHash
-	if ok {
-		userPass = u.Pass
-	}
-	passValid := cfg.CheckPassword(userPass, password)
 
-	if !ok || !passValid || u.Perm == 0 {
+	if !ok {
+		cfg.VerifyDummyPassword(password)
+		loginFailureDelay()
+		web.WriteAPIError(w, http.StatusUnauthorized, msg.InvalidUsernameOrPassword, nil)
+		return
+	}
+	if passValid := cfg.CheckPassword(u.Pass, password); !passValid || u.Perm == 0 {
+		if !cfg.IsStoredPasswordHash(u.Pass) {
+			cfg.VerifyDummyPassword(password)
+		}
 		loginFailureDelay()
 		web.WriteAPIError(w, http.StatusUnauthorized, msg.InvalidUsernameOrPassword, nil)
 		return

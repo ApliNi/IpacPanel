@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
@@ -175,10 +176,17 @@ func ValidateUserName(name string) error {
 	if n == "" {
 		return nil
 	}
+	if strings.IndexFunc(n, isUserNameSeparator) >= 0 {
+		return errors.New(msg.UserNameInvalidChars)
+	}
 	if utf8.RuneCountInString(n) > maxUserNameLen {
 		return errors.New(msg.UserNameTooLong)
 	}
 	return nil
+}
+
+func isUserNameSeparator(r rune) bool {
+	return unicode.IsSpace(r) || unicode.IsControl(r)
 }
 
 func ValidateUserPassword(password string) error {

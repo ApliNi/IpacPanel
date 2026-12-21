@@ -19,9 +19,18 @@ import (
 const (
 	daemonInstanceStopping      = "Instance is stopping"
 	daemonInstanceNotRunning    = "Instance is not running"
+	daemonInputQueueFull        = "Instance input queue is full"
 	daemonInputEncodingInvalid  = "Invalid input encoding"
 	daemonOutputEncodingInvalid = "Invalid output encoding"
 )
+
+// daemonInputQueueSize 是每实例输入队列上限; 队列满时丢弃输入并返回错误, 保证 IPC 控制面不被阻塞.
+const daemonInputQueueSize = 32
+
+type daemonInputChunk struct {
+	seq  uint64
+	data []byte
+}
 
 const daemonOutputReadBufferSize = 8 * 1024
 
@@ -78,6 +87,8 @@ type DaemonInstance struct {
 	EventCh            chan<- ipc.Response
 	runtimeID          string
 	proxySeq           uint64
+	inputCh            chan daemonInputChunk
+	inputOnce          sync.Once
 	outputDone         chan struct{}
 	skipCleanup        bool
 	Mu                 sync.Mutex
@@ -502,8 +513,34 @@ func (ins *DaemonInstance) WriteStdin(data []byte) error {
 	if (ins.State != instanceRunning && ins.State != instanceStopping) || ins.Proxy == nil {
 		return errors.New(daemonInstanceNotRunning)
 	}
-	_, err := ins.Proxy.Write(data)
-	return err
+	ins.inputOnce.Do(func() {
+		ins.inputCh = make(chan daemonInputChunk, daemonInputQueueSize)
+		go ins.writeInputLoop()
+	})
+	if len(ins.inputCh) == cap(ins.inputCh) {
+		return errors.New(daemonInputQueueFull)
+	}
+	chunk := daemonInputChunk{seq: ins.proxySeq, data: slices.Clone(data)}
+	select {
+	case ins.inputCh <- chunk:
+		return nil
+	default:
+		return errors.New(daemonInputQueueFull)
+	}
+}
+
+// writeInputLoop 在独立协程中写入实例输入, 避免进程不消费 stdin 时阻塞 IPC 请求循环.
+func (ins *DaemonInstance) writeInputLoop() {
+	for chunk := range ins.inputCh {
+		ins.Mu.Lock()
+		proxy := ins.Proxy
+		stale := chunk.seq != ins.proxySeq
+		ins.Mu.Unlock()
+		if proxy == nil || stale {
+			continue
+		}
+		_, _ = proxy.Write(chunk.data)
+	}
 }
 
 func (ins *DaemonInstance) ResizeTerminal(cols, rows uint16) error {

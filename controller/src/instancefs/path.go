@@ -275,6 +275,12 @@ func alignPathWithinRoot(rootPath string, targetPath string) (cleanRootReal stri
 	}
 	cleanLogical := cleanAbsPath(rootPath)
 	cleanTarget := cleanAbsPath(targetPath)
+	// 网络路径的 EvalSymlinks 会发起 SMB/WebDAV 连接, 目标越出网络根时直接拒绝, 避免被当成探测通道.
+	if isWindowsNetworkPath(cleanTarget) {
+		if _, within := relativePathWithinBase(cleanLogical, cleanTarget); !within {
+			return "", "", ErrPathOutsideInstanceRoot
+		}
+	}
 	rootReal, err := filepath.EvalSymlinks(cleanLogical)
 	if err != nil {
 		return "", "", fmt.Errorf(msg.InstanceRootPathInvalidFmt, err)
@@ -435,6 +441,15 @@ func NormalizeRelativeFilePath(p string) string {
 		return ""
 	}
 	return p
+}
+
+// isWindowsNetworkPath 判断路径是否为 UNC 或设备路径, 例如 \\server\share 与 \\.\device.
+func isWindowsNetworkPath(p string) bool {
+	if runtime.GOOS != "windows" {
+		return false
+	}
+	p = strings.ReplaceAll(strings.TrimSpace(p), "/", `\`)
+	return strings.HasPrefix(p, `\\`)
 }
 
 func IsWindowsAbsolutePath(p string) bool {
