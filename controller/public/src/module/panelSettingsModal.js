@@ -541,9 +541,9 @@ const normalizeMetricsStorageMode = (value) => {
 const normalizeMetricsDeviceFilter = (value) => InputValidation.normalizeDeviceFilter(value);
 
 const normalizeMetricsDeviceFilterInput = (input) => {
-	const value = normalizeMetricsDeviceFilter(input?.value || '').join('\n');
+	const value = normalizeMetricsDeviceFilter(input?.value || '');
 	if (input) {
-		input.value = value;
+		input.value = value.join('\n');
 	}
 	return value;
 };
