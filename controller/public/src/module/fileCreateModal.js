@@ -912,11 +912,11 @@ const scheduleFolderGroupRemovalIfDone = (group) => {
 		modalState.fileUploadDoneClearTimers.delete(group.id);
 		const currentParent = modalState.fileUploadItemById.get(group.id) || null;
 		if (!currentParent) return;
+		const removed = removeFileUploadItemRow(group.id);
 		const removedGroup = removeUploadItemById(group.id);
 		if (removedGroup && removedGroup.kind === 'folder-group') {
 			(removedGroup.children || []).forEach((c) => forgetLeafItem(c.id));
 		}
-		const removed = removeFileUploadItemRow(group.id);
 		if (!removed) {
 			renderFileUploadList();
 		}
@@ -1027,8 +1027,8 @@ const setFileUploadProgress = (id, payload = {}) => {
 			}
 
 			// 普通文件: 完整删除数据和 DOM (统计在自动删除期间保持稳定)
-			removeUploadItemById(id);
 			removeFileUploadItemRow(id);
+			removeUploadItemById(id);
 			renderFileUploadSummary();
 			updateFileUploadDropzoneState();
 			pruneFileUploadListIfEmpty();
@@ -1608,6 +1608,8 @@ const readDroppedUploadItems = async (dataTransfer) => {
 		const scanPromise = scanFn().catch((error) => {
 			if (error && error.name === 'AbortError') return;
 			console.error('[控制台页] 文件夹扫描失败:', error);
+			// 先中止其余 worker, 避免完成后的组继续被追加子项或污染统计
+			abortFolderScan(groupItem.id);
 			if (groupItem.scanState === 'scanning') {
 				handleFolderScanComplete(groupItem);
 			}
