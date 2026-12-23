@@ -39,6 +39,16 @@ const wait = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
 const createTextBlob = (content) => new Blob([String(content == null ? '' : content)], { type: 'text/plain;charset=utf-8' });
 
+// Byte length for the upload-size decision; prefer the caller's already-measured value to avoid a
+// fresh full encode, and never build a Blob just to read `.size` on the small-file path.
+const resolveTextByteLength = (content, byteLength) => {
+	const known = Number(byteLength);
+	if (Number.isFinite(known) && known >= 0) {
+		return known;
+	}
+	return new TextEncoder().encode(String(content == null ? '' : content)).length;
+};
+
 const splitFilePath = (path) => {
 	const normalized = String(path || '').replaceAll('\\', '/').replace(/^\/+/, '').replace(/\/+$/g, '');
 	const slash = normalized.lastIndexOf('/');
@@ -303,8 +313,7 @@ export const createTextFileAdaptive = async (name, path, fileName, content = '',
 };
 
 export const saveFileContentAdaptive = async (name, path, content, options = {}) => {
-	const blob = createTextBlob(content);
-	if (blob.size <= TEXT_UPLOAD_THRESHOLD_BYTES) {
+	if (resolveTextByteLength(content, options.byteLength) <= TEXT_UPLOAD_THRESHOLD_BYTES) {
 		return await saveFileContentDetailed(name, path, content);
 	}
 	const target = splitFilePath(path);
@@ -313,6 +322,7 @@ export const saveFileContentAdaptive = async (name, path, content, options = {})
 			throw new Error('文件路径无效');
 		}, { logMessage: `[API] 保存文件 ${path} 失败:` });
 	}
+	const blob = createTextBlob(content);
 	return await uploadTextBlobAsFile(name, target.dir, target.name, blob, true, options);
 };
 

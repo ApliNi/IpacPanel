@@ -62,29 +62,6 @@ const resolveRuntimeAssetUrl = (path) => {
 	return new URL(path, baseUrl).href;
 };
 
-const activeMonacoWorkers = new Set();
-
-const terminateMonacoWorkers = () => {
-	activeMonacoWorkers.forEach((worker) => {
-		try {
-			worker.terminate();
-		} catch (_) {}
-	});
-	activeMonacoWorkers.clear();
-};
-
-const stopMonacoLanguageWorkers = (monaco) => {
-	if (!monaco?.languages) {
-		return;
-	}
-	const jsonDefaults = monaco.languages.json?.jsonDefaults;
-	try {
-		if (typeof jsonDefaults?.setDiagnosticsOptions === 'function' && typeof jsonDefaults?.getDiagnosticsOptions === 'function') {
-			jsonDefaults.setDiagnosticsOptions(jsonDefaults.getDiagnosticsOptions());
-		}
-	} catch (_) {}
-};
-
 const configureMonacoEnvironment = () => {
 	const win = getGlobalWindow();
 	const existing = win.MonacoEnvironment && typeof win.MonacoEnvironment === 'object' ? win.MonacoEnvironment : {};
@@ -97,7 +74,6 @@ const configureMonacoEnvironment = () => {
 				type: 'module',
 				name: workerLabel,
 			});
-			activeMonacoWorkers.add(worker);
 			return worker;
 		},
 	};
@@ -408,13 +384,18 @@ const editorState = {
     fileEditorSaving: false,
 	fileEditorSaveAbortController: null,
 	allowLargeFileRead: false,
+	fileEditorKnownSizeBytes: 0,
     fileEditorViewMode: 'edit',
     fileEditorStatusMode: 'idle',
     fileEditorBaselineLines: 0,
     fileEditorBaselineBytes: 0,
     fileEditorContentLoaded: false,
+    fileEditorBaselineVersionId: 0,
+    fileEditorCurrentMeasure: null,
 	pendingInitialContent: null,
 	fileEditorMetricsTimer: null,
+	fileEditorMeasureTimer: null,
+	fileEditorMeasureIdleId: null,
 	fileEditorSuccessTimer: null,
 	monacoEditor: null,
 	monacoDiffEditor: null,
@@ -481,12 +462,6 @@ const setFileEditorStatus = (text, options = {}) => {
     dom.fileEditorStatus.classList.toggle('error', !!options.error);
 };
 
-const countTextLines = (text) => {
-    const value = String(text || '');
-    if (!value) return 0;
-    return value.split('\n').length;
-};
-
 const getUtf8ByteLength = (text) => {
     try {
         return new TextEncoder().encode(String(text || '')).length;
@@ -495,26 +470,109 @@ const getUtf8ByteLength = (text) => {
     }
 };
 
+const LARGE_TEXT_THRESHOLD_BYTES = 1024 * 1024;
+const DIFF_INLINE_MAX_BYTES = 5 * 1024 * 1024;
+const DIFF_DISABLE_MAX_FILE_SIZE_MB = 20;
+const DIFF_MAX_COMPUTATION_TIME_MS = 1000;
+
+const resolveFileEditorWordWrap = () => {
+    const size = editorState.fileEditorKnownSizeBytes || editorState.fileEditorBaselineBytes || 0;
+    return size > LARGE_TEXT_THRESHOLD_BYTES ? 'off' : 'on';
+};
+
+const applyFileEditorWordWrap = () => {
+    const wordWrap = resolveFileEditorWordWrap();
+    try {
+        editorState.monacoEditor?.updateOptions?.({ wordWrap });
+    } catch (_) {}
+    try {
+        editorState.monacoDiffEditor?.updateOptions?.({ diffWordWrap: wordWrap });
+    } catch (_) {}
+};
+
+const measureCurrentModelExact = () => {
+    const model = editorState.monacoModel;
+    if (!model || typeof model.getValue !== 'function') {
+        return null;
+    }
+    const text = model.getValue() || '';
+    const measure = {
+        versionId: typeof model.getAlternativeVersionId === 'function' ? model.getAlternativeVersionId() : null,
+        // An empty model reports one line in Monaco; keep the display at 0 for empty text.
+        lines: text ? (typeof model.getLineCount === 'function' ? model.getLineCount() : text.split('\n').length) : 0,
+        bytes: getUtf8ByteLength(text),
+    };
+    editorState.fileEditorCurrentMeasure = measure;
+    return measure;
+};
+
+const cancelScheduledFileEditorMeasure = () => {
+    editorState.fileEditorMeasureTimer = clearTimer(editorState.fileEditorMeasureTimer);
+    const win = typeof window !== 'undefined' ? window : null;
+    if (editorState.fileEditorMeasureIdleId != null) {
+        try {
+            win?.cancelIdleCallback?.(editorState.fileEditorMeasureIdleId);
+        } catch (_) {}
+        editorState.fileEditorMeasureIdleId = null;
+    }
+};
+
+// Exact byte counts read the whole text, so only measure once typing pauses (idle callback)
+// or when saving, never inside the synchronous status render.
+const scheduleFileEditorExactMeasure = () => {
+    cancelScheduledFileEditorMeasure();
+    const runMeasure = () => {
+        editorState.fileEditorMeasureTimer = null;
+        editorState.fileEditorMeasureIdleId = null;
+        measureCurrentModelExact();
+        if (editorState.fileEditorStatusMode === 'ready') {
+            renderFileEditorMetricsStatus();
+        }
+    };
+    const win = typeof window !== 'undefined' ? window : null;
+    if (win && typeof win.requestIdleCallback === 'function') {
+        editorState.fileEditorMeasureIdleId = win.requestIdleCallback(runMeasure, { timeout: 800 });
+        return;
+    }
+    editorState.fileEditorMeasureTimer = setTimeout(runMeasure, 300);
+};
+
 const renderFileEditorMetricsStatus = () => {
     if (editorState.fileEditorStatusMode !== 'ready') {
         return;
     }
-    if (!editorState.monacoEditor) {
+    const model = editorState.monacoModel;
+    if (!model) {
         return;
     }
-    const text = editorState.monacoEditor.getValue() || '';
-    const currentLines = countTextLines(text);
-    const currentBytes = getUtf8ByteLength(text);
     const fromLines = editorState.fileEditorBaselineLines || 0;
     const fromBytes = editorState.fileEditorBaselineBytes || 0;
+    const versionId = typeof model.getAlternativeVersionId === 'function' ? model.getAlternativeVersionId() : null;
+    const measure = editorState.fileEditorCurrentMeasure;
+    let currentLines;
+    let currentBytes;
+    if (versionId != null && versionId === editorState.fileEditorBaselineVersionId) {
+        currentLines = fromLines;
+        currentBytes = fromBytes;
+    } else if (measure && versionId != null && measure.versionId === versionId) {
+        currentLines = measure.lines;
+        currentBytes = measure.bytes;
+    } else {
+        // Cheap estimate until the idle exact measure lands; UTF-16 length undercounts non-ASCII.
+        const valueLength = typeof model.getValueLength === 'function' ? model.getValueLength() : null;
+        currentLines = valueLength === 0 ? 0 : (typeof model.getLineCount === 'function' ? model.getLineCount() : fromLines);
+        currentBytes = valueLength != null ? valueLength : fromBytes;
+    }
     setFileEditorStatus(`[${fromLines} Line / ${formatFileSize(fromBytes)}] -> [${currentLines} Line / ${formatFileSize(currentBytes)}]`);
 };
 
 const scheduleFileEditorMetricsStatus = () => {
     editorState.fileEditorMetricsTimer = clearTimer(editorState.fileEditorMetricsTimer);
+    cancelScheduledFileEditorMeasure();
     editorState.fileEditorMetricsTimer = setTimeout(() => {
         editorState.fileEditorMetricsTimer = null;
         renderFileEditorMetricsStatus();
+        scheduleFileEditorExactMeasure();
 	}, DEFAULT_UI_REFRESH_INTERVAL_MS);
 };
 
@@ -550,7 +608,7 @@ const setFileEditorMode = () => {
     dom.fileEditorMonaco.classList.remove('hidden');
 };
 
-const disposeMonacoEditor = (options = {}) => {
+const disposeMonacoEditor = () => {
 	try {
 		editorState.monacoModelChangeDisposable?.dispose?.();
 	} catch (_) {}
@@ -571,21 +629,6 @@ const disposeMonacoEditor = (options = {}) => {
         editorState.monacoOriginalModel?.dispose?.();
     } catch (_) {}
     editorState.monacoOriginalModel = null;
-
-    if (options?.terminateWorkers) {
-        const monaco = getMonacoRuntime();
-        if (monaco?.editor?.getModels) {
-            try {
-                monaco.editor.getModels().forEach((model) => {
-                    try {
-                        model.dispose();
-                    } catch (_) {}
-                });
-            } catch (_) {}
-        }
-        stopMonacoLanguageWorkers(monaco);
-        terminateMonacoWorkers();
-    }
 };
 
 const applyInitialContentToModel = (content) => {
@@ -606,15 +649,32 @@ const setEditorContentLoaded = (loaded, message) => {
     setFileEditorStatusMode('ready');
 };
 
-const syncFileEditorBaseline = (content) => {
-    const text = String(content ?? '');
-    editorState.originalFileContent = text;
-    editorState.fileEditorBaselineLines = countTextLines(text);
-    editorState.fileEditorBaselineBytes = getUtf8ByteLength(text);
+const applyFileEditorBaseline = (text, lines, bytes, versionId) => {
+    const value = String(text ?? '');
+    editorState.originalFileContent = value;
+    editorState.fileEditorBaselineLines = lines != null ? lines : (value ? value.split('\n').length : 0);
+    editorState.fileEditorBaselineBytes = bytes != null ? bytes : getUtf8ByteLength(value);
+    editorState.fileEditorBaselineVersionId = versionId != null ? versionId : 0;
+    editorState.fileEditorCurrentMeasure = {
+        versionId: editorState.fileEditorBaselineVersionId,
+        lines: editorState.fileEditorBaselineLines,
+        bytes: editorState.fileEditorBaselineBytes,
+    };
 };
 
-const syncFileEditorBaselineFromModel = () => {
-    syncFileEditorBaseline(getFileEditorText());
+// Single baseline sync straight from the model: O(1) line count; `text`/`bytes` can be precomputed
+// by the caller (save path) so no extra full read or encode happens here.
+const syncFileEditorBaselineFromModel = (text, bytes) => {
+    const model = editorState.monacoModel;
+    const value = text != null
+        ? String(text)
+        : (model && typeof model.getValue === 'function' ? (model.getValue() || '') : getFileEditorText());
+    applyFileEditorBaseline(
+        value,
+        model && value && typeof model.getLineCount === 'function' ? model.getLineCount() : null,
+        bytes != null ? bytes : getUtf8ByteLength(value),
+        model && typeof model.getAlternativeVersionId === 'function' ? model.getAlternativeVersionId() : null,
+    );
 };
 
 const loadFileContentIntoEditor = async (path, name, opSeq) => {
@@ -636,19 +696,26 @@ const loadFileContentIntoEditor = async (path, name, opSeq) => {
 		const file = fileResult.data;
 
         const fileContent = file.content || '';
+        // `file.size` is the exact on-disk byte length from the response header, so no re-encode is needed.
+        const fileBytes = typeof file.size === 'number' ? file.size : null;
         editorState.editingFilePath = file.path || path;
-        syncFileEditorBaseline(fileContent);
-
-        applyInitialContentToModel(fileContent);
-        syncFileEditorBaselineFromModel();
-        // If Monaco editor is already created, wire up metrics & dirty tracking now.
-        if (editorState.monacoModel) {
-            setFileEditorModelChangeHandler();
+        if (fileBytes != null) {
+            editorState.fileEditorKnownSizeBytes = fileBytes;
         }
-        setEditorContentLoaded(true);
+        applyInitialContentToModel(fileContent);
+        // Monaco may already be up (content arrived after the editor was created): the model then
+        // holds the text, so sync the baseline once from it. Otherwise defer baseline to the create path.
+        if (editorState.monacoModel) {
+            syncFileEditorBaselineFromModel(fileContent, fileBytes != null ? fileBytes : undefined);
+            setFileEditorModelChangeHandler();
+        } else {
+            applyFileEditorBaseline(fileContent, null, fileBytes, 0);
+        }
+        applyFileEditorWordWrap();
         try {
             editorState.monacoEditor?.updateOptions?.({ readOnly: false });
         } catch (_) {}
+        setEditorContentLoaded(true);
 	} catch (error) {
         if (opSeq !== editorState.fileEditorOpSeq) return;
 		editorState.fileEditorLastError = getReadableErrorMessage(error, 'Failed to load file content');
@@ -716,13 +783,22 @@ const saveFileEditorContent = async (options = {}) => {
     if (!path) {
         return false;
     }
+    // Measure once here; the same byte length drives the >9MB chunked-upload decision below.
+    const saveByteLength = getUtf8ByteLength(content);
+    // Freeze version/line metadata now so edits made while the request is in flight stay dirty.
+    const saveVersionId = typeof editorState.monacoModel.getAlternativeVersionId === 'function'
+        ? editorState.monacoModel.getAlternativeVersionId()
+        : null;
+    const saveLineCount = content && typeof editorState.monacoModel.getLineCount === 'function'
+        ? editorState.monacoModel.getLineCount()
+        : (content ? null : 0);
 
     editorState.fileEditorSaving = true;
     const saveAbortController = new AbortController();
     editorState.fileEditorSaveAbortController = saveAbortController;
     setFileEditorStatusMode('saving', '正在保存...');
 	try {
-		const result = await saveFileContentAdaptive(instanceName, path, content, { signal: saveAbortController.signal });
+		const result = await saveFileContentAdaptive(instanceName, path, content, { signal: saveAbortController.signal, byteLength: saveByteLength });
 		if (!result.ok) {
 			const message = result.error || 'Unknown error';
 			if (message === 'aborted') {
@@ -747,7 +823,8 @@ const saveFileEditorContent = async (options = {}) => {
         editorState.fileEditorSaving = false;
     }
 
-	syncFileEditorBaseline(content);
+	applyFileEditorBaseline(content, saveLineCount, saveByteLength, saveVersionId);
+	editorState.fileEditorKnownSizeBytes = saveByteLength;
 	// Keep diff view in sync: after save, original should match modified.
 	try {
 		editorState.monacoOriginalModel?.setValue?.(content);
@@ -789,6 +866,9 @@ const applyFileEditorViewMode = async (mode) => {
         return;
     }
 
+    const wordWrap = resolveFileEditorWordWrap();
+    const diffTooLarge = (editorState.fileEditorKnownSizeBytes || editorState.fileEditorBaselineBytes || 0) > DIFF_INLINE_MAX_BYTES;
+
     if (nextMode === 'diff') {
         if (!editorState.monacoOriginalModel) {
             const uri = createFileLikeUri(monaco, editorState.editingFilePath || 'file', 'original');
@@ -803,16 +883,18 @@ const applyFileEditorViewMode = async (mode) => {
 
         editorState.monacoDiffEditor = monaco.editor.createDiffEditor(dom.fileEditorMonaco, {
             automaticLayout: true,
-            renderSideBySide: true,
+            renderSideBySide: !diffTooLarge,
             readOnly: false,
             scrollBeyondLastLine: false,
             minimap: { enabled: false },
             fontFamily: `"JetBrains Mono", "JetBrains Maple Mono Regular", "JetBrains Maple Mono"`,
             fontSize: 12,
             lineHeight: 18,
-            wordWrap: 'on',
+            diffWordWrap: wordWrap,
             renderWhitespace: 'selection',
             originalEditable: false,
+            maxComputationTime: DIFF_MAX_COMPUTATION_TIME_MS,
+            maxFileSize: DIFF_DISABLE_MAX_FILE_SIZE_MB,
         });
         editorState.monacoDiffEditor.setModel({
             original: editorState.monacoOriginalModel,
@@ -844,7 +926,7 @@ const applyFileEditorViewMode = async (mode) => {
         lineHeight: 18,
         tabSize: 4,
         insertSpaces: false,
-        wordWrap: 'on',
+        wordWrap,
         renderWhitespace: 'selection',
         roundedSelection: false,
         scrollbar: { verticalScrollbarSize: 10, horizontalScrollbarSize: 10 },
@@ -859,9 +941,14 @@ const applyFileEditorViewMode = async (mode) => {
     });
 };
 
+// O(1): compare Monaco's alternative version id against the version captured at load/save.
+// Falls back to a full text compare only when the model exposes no version id.
 const isFileEditorDirty = () => {
-    const original = editorState.originalFileContent || '';
-    return getFileEditorText() !== original;
+    const model = editorState.monacoModel;
+    if (model && typeof model.getAlternativeVersionId === 'function') {
+        return model.getAlternativeVersionId() !== editorState.fileEditorBaselineVersionId;
+    }
+    return getFileEditorText() !== (editorState.originalFileContent || '');
 };
 
 const confirmCloseDirtyFileEditor = async () => {
@@ -886,9 +973,14 @@ const closeFileEditorModal = () => {
     editorState.fileEditorOpSeq += 1;
     editorState.fileEditorMetricsTimer = clearTimer(editorState.fileEditorMetricsTimer);
     editorState.fileEditorSuccessTimer = clearTimer(editorState.fileEditorSuccessTimer);
-    disposeMonacoEditor({ terminateWorkers: true });
+    cancelScheduledFileEditorMeasure();
+    // Dispose only this modal's editor/model; Monaco's worker pool stays warm for the next open.
+    disposeMonacoEditor();
     editorState.fileEditorBaselineLines = 0;
     editorState.fileEditorBaselineBytes = 0;
+    editorState.fileEditorBaselineVersionId = 0;
+    editorState.fileEditorCurrentMeasure = null;
+    editorState.fileEditorKnownSizeBytes = 0;
     editorState.fileEditorContentLoaded = false;
 	editorState.allowLargeFileRead = false;
     editorState.pendingInitialContent = null;
@@ -904,17 +996,19 @@ const closeFileEditorModal = () => {
 
 const openFileEditorModal = (file) => {
     if (!dom.fileEditorModal || !dom.fileEditorTitle) return;
-    editorState.fileEditorOpSeq += 1;
-    const opSeq = editorState.fileEditorOpSeq;
-    editorState.fileEditorMetricsTimer = clearTimer(editorState.fileEditorMetricsTimer);
-    editorState.fileEditorSuccessTimer = clearTimer(editorState.fileEditorSuccessTimer);
-    editorState.fileEditorModalCloseTimer = clearTimer(editorState.fileEditorModalCloseTimer);
+	editorState.fileEditorOpSeq += 1;
+	const opSeq = editorState.fileEditorOpSeq;
+	editorState.fileEditorMetricsTimer = clearTimer(editorState.fileEditorMetricsTimer);
+	editorState.fileEditorSuccessTimer = clearTimer(editorState.fileEditorSuccessTimer);
+	editorState.fileEditorModalCloseTimer = clearTimer(editorState.fileEditorModalCloseTimer);
+	cancelScheduledFileEditorMeasure();
 	const openPath = file && file.path ? file.path : '';
 	const openName = file && file.name ? file.name : '';
 	const hasInlineContent = file && typeof file.content === 'string';
 	editorState.allowLargeFileRead = file && file.allowLarge === true;
+	editorState.fileEditorKnownSizeBytes = file && Number.isFinite(Number(file.size)) ? Math.max(0, Number(file.size)) : 0;
     editorState.editingFilePath = openPath;
-    syncFileEditorBaseline(hasInlineContent ? (file.content || '') : '');
+    applyFileEditorBaseline(hasInlineContent ? (file.content || '') : '', null, null, 0);
     editorState.pendingInitialContent = null;
     editorState.fileEditorContentLoaded = hasInlineContent;
     editorState.fileEditorViewMode = 'edit';
@@ -950,7 +1044,20 @@ const openFileEditorModal = (file) => {
             const uri = createFileLikeUri(monaco, filePath || fileName);
             const initialText = editorState.pendingInitialContent != null ? editorState.pendingInitialContent : fileContent;
             editorState.monacoModel = monaco.editor.createModel(initialText, undefined, uri);
-            syncFileEditorBaselineFromModel();
+            // The open/load path already measured this exact text, so only the version id moves here.
+            if (initialText === editorState.originalFileContent) {
+                const versionId = typeof editorState.monacoModel.getAlternativeVersionId === 'function'
+                    ? editorState.monacoModel.getAlternativeVersionId()
+                    : null;
+                if (versionId != null) {
+                    editorState.fileEditorBaselineVersionId = versionId;
+                    if (editorState.fileEditorCurrentMeasure) {
+                        editorState.fileEditorCurrentMeasure.versionId = versionId;
+                    }
+                }
+            } else {
+                syncFileEditorBaselineFromModel();
+            }
             editorState.monacoEditor = monaco.editor.create(dom.fileEditorMonaco, {
                 model: editorState.monacoModel,
                 automaticLayout: true,
@@ -962,7 +1069,7 @@ const openFileEditorModal = (file) => {
                 lineHeight: 18,
                 tabSize: 4,
                 insertSpaces: false,
-                wordWrap: 'on',
+                wordWrap: resolveFileEditorWordWrap(),
                 renderWhitespace: 'selection',
                 roundedSelection: false,
                 scrollbar: { verticalScrollbarSize: 10, horizontalScrollbarSize: 10 },

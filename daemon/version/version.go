@@ -3,5 +3,5 @@ package version
 const (
 	DaemonProtocol        = 12
 	ControllerDataVersion = 4
-	Version               = "v0.0.50"
+	Version               = "v0.0.51"
 )
