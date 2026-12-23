@@ -108,14 +108,18 @@ func (fs *InstanceFS) CheckUploadTargetFile(target UploadTarget, overwrite bool)
 
 func (fs *InstanceFS) OpenRegisteredUploadAtomicFile(target UploadTarget, mode os.FileMode) (*os.File, string, error) {
 	targetPath := strings.TrimSpace(target.TargetPath())
-	if err := prepareAtomicTarget(fs.rootPath, targetPath); err != nil {
+	scope, err := fs.RootScope()
+	if err != nil {
+		return nil, "", err
+	}
+	if err := scope.prepareAtomicTarget(targetPath); err != nil {
 		return nil, "", err
 	}
 	tmp, tmpPath, err := file.CreateRegisteredTempFileForTarget(targetPath, mode)
 	if err != nil {
 		return nil, "", err
 	}
-	if err := EnsurePathComponentsWithinRoot(fs.rootPath, tmpPath, true); err != nil {
+	if err := scope.EnsurePathComponents(tmpPath, true); err != nil {
 		_ = tmp.Close()
 		_ = file.RemoveRegisteredTempPath(tmpPath)
 		return nil, "", err

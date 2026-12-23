@@ -162,22 +162,11 @@ func (fs *InstanceFS) ensureWithinRoot(targetPath string, parentOnly bool) error
 	if fs == nil || strings.TrimSpace(fs.rootPath) == "" {
 		return errors.New(msg.InstanceNotFound)
 	}
-	rootReal, err := filepath.EvalSymlinks(cleanAbsPath(fs.rootPath))
+	scope, err := NewRootScope(fs.rootPath)
 	if err != nil {
-		return fmt.Errorf(msg.InstanceRootPathInvalidFmt, err)
+		return err
 	}
-	checkPath := cleanAbsPath(targetPath)
-	if parentOnly {
-		checkPath = filepath.Dir(checkPath)
-	}
-	targetReal, err := filepath.EvalSymlinks(checkPath)
-	if err != nil {
-		return fmt.Errorf(msg.PathInvalidFmt, err)
-	}
-	if !IsPathWithinRoot(rootReal, targetReal) {
-		return ErrPathOutsideInstanceRoot
-	}
-	return nil
+	return scope.EnsureWithinRoot(targetPath, parentOnly)
 }
 
 func stripExtendedLengthPrefix(p string) string {
@@ -263,42 +252,73 @@ func hasNonLeadingDotDot(p string) bool {
 	return false
 }
 
-func alignPathWithinRoot(rootPath string, targetPath string) (cleanRootReal string, rel string, err error) {
-	if strings.ContainsRune(rootPath, '\x00') || strings.ContainsRune(targetPath, '\x00') {
-		return "", "", ErrPathOutsideInstanceRoot
+// RootScope 缓存一次 root 解析结果, 供同一批操作内反复复用.
+// 创建时完成 root 路径合法性与 EvalSymlinks 解析, 之后的方法不再重复解析 root,
+// 但目标侧的 Lstat/EvalSymlinks 安全校验全部保留.
+type RootScope struct {
+	rootPath  string
+	cleanRoot string
+	rootReal  string
+}
+
+// NewRootScope 创建 RootScope, 解析一次 root 的真实路径.
+func NewRootScope(rootPath string) (*RootScope, error) {
+	if strings.ContainsRune(rootPath, '\x00') || hasNonLeadingDotDot(rootPath) {
+		return nil, ErrPathOutsideInstanceRoot
 	}
-	if hasNonLeadingDotDot(rootPath) || hasNonLeadingDotDot(targetPath) {
-		return "", "", ErrPathOutsideInstanceRoot
+	cleanRoot := cleanAbsPath(rootPath)
+	rootReal, err := filepath.EvalSymlinks(cleanRoot)
+	if err != nil {
+		return nil, fmt.Errorf(msg.InstanceRootPathInvalidFmt, err)
+	}
+	return &RootScope{rootPath: rootPath, cleanRoot: cleanRoot, rootReal: cleanAbsPath(rootReal)}, nil
+}
+
+// RootScope 用实例 root 构建 RootScope.
+func (fs *InstanceFS) RootScope() (*RootScope, error) {
+	if fs == nil {
+		return nil, errors.New(msg.InstanceNotFound)
+	}
+	return NewRootScope(fs.rootPath)
+}
+
+// RootPath 返回构建时的原始 root 路径.
+func (s *RootScope) RootPath() string {
+	if s == nil {
+		return ""
+	}
+	return s.rootPath
+}
+
+// alignRel 完成目标侧合法性检查并把目标对齐到 root (原始路径或真实路径),
+// 返回相对 root 的 rel (可能为 "."). root 已由 RootScope 缓存解析.
+func (s *RootScope) alignRel(targetPath string) (string, error) {
+	if strings.ContainsRune(targetPath, '\x00') || hasNonLeadingDotDot(targetPath) {
+		return "", ErrPathOutsideInstanceRoot
 	}
 	if HasWindowsReservedDeviceComponent(targetPath) {
-		return "", "", ErrPathOutsideInstanceRoot
+		return "", ErrPathOutsideInstanceRoot
 	}
-	cleanLogical := cleanAbsPath(rootPath)
 	cleanTarget := cleanAbsPath(targetPath)
 	// 网络路径的 EvalSymlinks 会发起 SMB/WebDAV 连接, 目标越出网络根时直接拒绝, 避免被当成探测通道.
 	if isWindowsNetworkPath(cleanTarget) {
-		if _, within := relativePathWithinBase(cleanLogical, cleanTarget); !within {
-			return "", "", ErrPathOutsideInstanceRoot
+		if _, within := relativePathWithinBase(s.cleanRoot, cleanTarget); !within {
+			return "", ErrPathOutsideInstanceRoot
 		}
 	}
-	rootReal, err := filepath.EvalSymlinks(cleanLogical)
-	if err != nil {
-		return "", "", fmt.Errorf(msg.InstanceRootPathInvalidFmt, err)
+	if SameCleanPath(cleanTarget, s.cleanRoot) || SameCleanPath(cleanTarget, s.rootReal) {
+		return ".", nil
 	}
-	cleanReal := cleanAbsPath(rootReal)
-	if SameCleanPath(cleanTarget, cleanLogical) || SameCleanPath(cleanTarget, cleanReal) {
-		return cleanReal, ".", nil
+	if r, ok := relativePathWithinBase(s.cleanRoot, cleanTarget); ok {
+		return r, nil
 	}
-	if r, ok := relativePathWithinBase(cleanLogical, cleanTarget); ok {
-		return cleanReal, r, nil
-	}
-	if r, ok := relativePathWithinBase(cleanReal, cleanTarget); ok {
-		return cleanReal, r, nil
+	if r, ok := relativePathWithinBase(s.rootReal, cleanTarget); ok {
+		return r, nil
 	}
 	matchedAncestor := ""
 	for ancestor := cleanTarget; ancestor != ""; {
 		if ancestorReal, evalErr := filepath.EvalSymlinks(ancestor); evalErr == nil {
-			if SameCleanPath(ancestorReal, cleanReal) {
+			if SameCleanPath(ancestorReal, s.rootReal) {
 				matchedAncestor = ancestor
 			}
 		}
@@ -310,10 +330,70 @@ func alignPathWithinRoot(rootPath string, targetPath string) (cleanRootReal stri
 	}
 	if matchedAncestor != "" {
 		if r, ok := relativePathWithinBase(matchedAncestor, cleanTarget); ok {
-			return cleanReal, r, nil
+			return r, nil
 		}
 	}
-	return "", "", ErrPathOutsideInstanceRoot
+	return "", ErrPathOutsideInstanceRoot
+}
+
+// EnsureWithinRoot 校验目标真实路径位于 root 内, 等价于原 ensureWithinRoot.
+func (s *RootScope) EnsureWithinRoot(targetPath string, parentOnly bool) error {
+	checkPath := cleanAbsPath(targetPath)
+	if parentOnly {
+		checkPath = filepath.Dir(checkPath)
+	}
+	targetReal, err := filepath.EvalSymlinks(checkPath)
+	if err != nil {
+		return fmt.Errorf(msg.PathInvalidFmt, err)
+	}
+	if !IsPathWithinRoot(s.rootReal, targetReal) {
+		return ErrPathOutsideInstanceRoot
+	}
+	return nil
+}
+
+// EnsurePathComponents 逐级校验目标路径组件 (对应原 EnsurePathComponentsWithinRoot).
+func (s *RootScope) EnsurePathComponents(targetPath string, includeLeaf bool) error {
+	rel, err := s.alignRel(targetPath)
+	if err != nil {
+		return err
+	}
+	return ensureComponentsFromRel(s.rootReal, rel, includeLeaf)
+}
+
+// EnsureDirectoryStepwise 逐级创建目录并校验, 对应原 EnsureDirectoryStepwise.
+func (s *RootScope) EnsureDirectoryStepwise(dirPath string, mode os.FileMode) error {
+	rel, err := s.alignRel(dirPath)
+	if err != nil {
+		return err
+	}
+	return ensureDirectoryStepwiseFromRel(s.rootReal, rel, mode)
+}
+
+// RelativeDeleteFailurePath 返回 path 相对 root 的 slash 路径, 用于删除失败记录.
+func (s *RootScope) RelativeDeleteFailurePath(path string) string {
+	if rel, err := s.alignRel(path); err == nil && rel != "." && rel != "" {
+		return filepath.ToSlash(rel)
+	}
+	rootPath := filepath.Clean(s.rootPath)
+	cleanPath := filepath.Clean(path)
+	rel, err := filepath.Rel(rootPath, cleanPath)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return filepath.Base(cleanPath)
+	}
+	return filepath.ToSlash(rel)
+}
+
+func alignPathWithinRoot(rootPath string, targetPath string) (cleanRootReal string, rel string, err error) {
+	scope, err := NewRootScope(rootPath)
+	if err != nil {
+		return "", "", err
+	}
+	rel, err = scope.alignRel(targetPath)
+	if err != nil {
+		return "", "", err
+	}
+	return scope.rootReal, rel, nil
 }
 
 func EnsureResolvedPathWithinInstanceRoot(sp *process.InstanceProcess, targetPath string) error {
@@ -333,10 +413,14 @@ func EnsureNewPathWithinInstanceRoot(sp *process.InstanceProcess, targetPath str
 }
 
 func EnsurePathComponentsWithinRoot(rootPath string, targetPath string, includeLeaf bool) error {
-	cleanRootReal, rel, err := alignPathWithinRoot(rootPath, targetPath)
+	scope, err := NewRootScope(rootPath)
 	if err != nil {
 		return err
 	}
+	return scope.EnsurePathComponents(targetPath, includeLeaf)
+}
+
+func ensureComponentsFromRel(cleanRootReal string, rel string, includeLeaf bool) error {
 	if rel == "." {
 		return nil
 	}
@@ -375,10 +459,14 @@ func EnsurePathComponentsWithinRoot(rootPath string, targetPath string, includeL
 // symlinks that may have been concurrently swapped. A complete solution would
 // require fd-based openat/no-follow primitives.
 func EnsureDirectoryStepwise(rootPath string, dirPath string, mode os.FileMode) error {
-	cleanRootReal, rel, err := alignPathWithinRoot(rootPath, dirPath)
+	scope, err := NewRootScope(rootPath)
 	if err != nil {
 		return err
 	}
+	return scope.EnsureDirectoryStepwise(dirPath, mode)
+}
+
+func ensureDirectoryStepwiseFromRel(cleanRootReal string, rel string, mode os.FileMode) error {
 	if rel == "." {
 		return nil
 	}

@@ -1,6 +1,7 @@
 package api
 
 import (
+	atomicfile "IpacPanel/controller/src/atomic/file"
 	"IpacPanel/controller/src/compat"
 	cfg "IpacPanel/controller/src/config"
 	"IpacPanel/controller/src/instancefs"
@@ -74,25 +75,46 @@ func (err *moveFileCopiedRemoveSourceError) Unwrap() error {
 	return err.Err
 }
 
-func moveFileWithinRoot(ctx context.Context, rootPath string, srcPath string, dstPath string, mode os.FileMode, overwrite bool) error {
-	if err := instancefs.RenameFileOnlyWithinRoot(rootPath, srcPath, dstPath, overwrite); err != nil {
+func moveFileWithinRoot(ctx context.Context, scope *instancefs.RootScope, srcPath string, dstPath string, mode os.FileMode, overwrite bool) error {
+	if err := scope.RenameFileOnly(srcPath, dstPath, overwrite); err != nil {
 		if !compat.IsCrossDeviceRenameError(err) {
 			return err
 		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := instancefs.CopyFileAtomicWithinRootContext(ctx, rootPath, srcPath, dstPath, mode, overwrite); err != nil {
+		if err := scope.CopyFileAtomic(ctx, srcPath, dstPath, mode, overwrite); err != nil {
 			return err
 		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := instancefs.RemoveFileWithinRoot(rootPath, srcPath); err != nil {
+		if err := scope.RemoveFile(srcPath); err != nil {
 			return &moveFileCopiedRemoveSourceError{SrcPath: srcPath, DstPath: dstPath, Err: err}
 		}
 	}
 	return nil
+}
+
+// moveDirectoryWithinRootFast 尝试用单次 os.Rename 移动整个目录 (同卷快速路径).
+// renamed 报告源目录是否已被移动, 供调用方在 SyncDir 等后续失败时避免回退重复操作.
+func moveDirectoryWithinRootFast(scope *instancefs.RootScope, srcPath string, dstPath string) (renamed bool, err error) {
+	if err := scope.EnsurePathComponents(srcPath, false); err != nil {
+		return false, err
+	}
+	if err := scope.EnsurePathComponents(dstPath, false); err != nil {
+		return false, err
+	}
+	if err := os.Rename(srcPath, dstPath); err != nil {
+		if compat.IsCrossDeviceRenameError(err) {
+			return false, err
+		}
+		return false, err
+	}
+	if err := atomicfile.SyncDir(filepath.Dir(dstPath)); err != nil {
+		return true, err
+	}
+	return true, atomicfile.SyncDir(filepath.Dir(srcPath))
 }
 
 type fileEntry struct {

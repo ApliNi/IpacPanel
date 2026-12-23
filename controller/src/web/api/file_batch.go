@@ -3,7 +3,6 @@ package api
 import (
 	"IpacPanel/controller/src/instancefs"
 	"IpacPanel/controller/src/msg"
-	process "IpacPanel/controller/src/process"
 
 	web "IpacPanel/controller/src/web"
 
@@ -21,7 +20,7 @@ import (
 const maxFileBatchRules = 40000
 
 type fileBatchExcludeMatcher struct {
-	dirs  []string
+	dirs  map[string]struct{}
 	files map[string]struct{}
 }
 
@@ -43,7 +42,10 @@ func cleanAndEnsureDirSlash(p string) string {
 }
 
 func newFileBatchExcludeMatcherFromAbsoluteRules(exclude []instancefs.FileRule) fileBatchExcludeMatcher {
-	matcher := fileBatchExcludeMatcher{files: make(map[string]struct{})}
+	matcher := fileBatchExcludeMatcher{
+		dirs:  make(map[string]struct{}),
+		files: make(map[string]struct{}),
+	}
 	for _, r := range exclude {
 		rp := strings.TrimSpace(r.Path)
 		if rp == "" {
@@ -51,15 +53,15 @@ func newFileBatchExcludeMatcherFromAbsoluteRules(exclude []instancefs.FileRule) 
 		}
 		rp = instancefs.NormalizePathForCompare(rp)
 		if r.IsDir {
-			matcher.dirs = append(matcher.dirs, cleanAndEnsureDirSlash(rp))
+			matcher.dirs[cleanAndEnsureDirSlash(rp)] = struct{}{}
 			continue
 		}
-		matcher.files[instancefs.NormalizePathForCompare(rp)] = struct{}{}
+		matcher.files[rp] = struct{}{}
 	}
 	return matcher
 }
 
-func resolveFileBatchExcludeAbsolutePath(sp *process.InstanceProcess, rootPath string, rulePath string) (string, error) {
+func resolveFileBatchExcludeAbsolutePath(fs *instancefs.InstanceFS, scope *instancefs.RootScope, rulePath string) (string, error) {
 	rulePath = strings.TrimSpace(rulePath)
 	if rulePath == "" {
 		return "", errors.New(msg.FilePathRequired)
@@ -71,15 +73,16 @@ func resolveFileBatchExcludeAbsolutePath(sp *process.InstanceProcess, rootPath s
 	osPath := strings.ReplaceAll(rulePath, "\\", string(filepath.Separator))
 	osPath = strings.ReplaceAll(osPath, "/", string(filepath.Separator))
 	if !filepath.IsAbs(osPath) {
-		_, rel, err := instancefs.ResolveInstanceFilePath(sp, rulePath)
+		safePath, err := fs.Resolve(rulePath)
 		if err != nil {
 			return "", err
 		}
-		excludeAbs := rootPath
+		rel := safePath.RelSlash()
+		excludeAbs := scope.RootPath()
 		if rel != "" {
-			excludeAbs = filepath.Join(rootPath, filepath.FromSlash(rel))
+			excludeAbs = filepath.Join(excludeAbs, filepath.FromSlash(rel))
 		}
-		if err := instancefs.EnsurePathComponentsWithinRoot(rootPath, excludeAbs, false); err != nil {
+		if err := scope.EnsurePathComponents(excludeAbs, false); err != nil {
 			return "", err
 		}
 		return filepath.Clean(excludeAbs), nil
@@ -89,19 +92,19 @@ func resolveFileBatchExcludeAbsolutePath(sp *process.InstanceProcess, rootPath s
 	if !filepath.IsAbs(excludeAbs) {
 		return "", errors.New(msg.PathOutsideInstanceRoot)
 	}
-	if !instancefs.IsPathWithinRoot(rootPath, excludeAbs) {
+	if !instancefs.IsPathWithinRoot(scope.RootPath(), excludeAbs) {
 		return "", errors.New(msg.PathOutsideInstanceRoot)
 	}
-	if err := instancefs.EnsurePathComponentsWithinRoot(rootPath, excludeAbs, true); err != nil {
+	if err := scope.EnsurePathComponents(excludeAbs, true); err != nil {
 		return "", err
 	}
 	return excludeAbs, nil
 }
 
-func resolveFileBatchExcludeMatcher(sp *process.InstanceProcess, rootPath string, exclude []instancefs.FileRule) (fileBatchExcludeMatcher, error) {
+func resolveFileBatchExcludeMatcher(fs *instancefs.InstanceFS, scope *instancefs.RootScope, exclude []instancefs.FileRule) (fileBatchExcludeMatcher, error) {
 	resolved := make([]instancefs.FileRule, 0, len(exclude))
 	for _, rule := range exclude {
-		excludeAbs, err := resolveFileBatchExcludeAbsolutePath(sp, rootPath, rule.Path)
+		excludeAbs, err := resolveFileBatchExcludeAbsolutePath(fs, scope, rule.Path)
 		if err != nil {
 			return fileBatchExcludeMatcher{}, err
 		}
@@ -110,6 +113,8 @@ func resolveFileBatchExcludeMatcher(sp *process.InstanceProcess, rootPath string
 	return newFileBatchExcludeMatcherFromAbsoluteRules(resolved), nil
 }
 
+// excludes 判断路径是否命中排除规则. 目录规则以结尾分隔符存储, 按路径分隔符
+// 逐级查祖先目录前缀, 将 O(规则数) 线性扫描降为 O(路径深度) 查找.
 func (m fileBatchExcludeMatcher) excludes(path string, isDir bool) bool {
 	if path == "" {
 		return false
@@ -118,16 +123,23 @@ func (m fileBatchExcludeMatcher) excludes(path string, isDir bool) bool {
 	if isDir {
 		clean = cleanAndEnsureDirSlash(clean)
 	}
-	for _, rp := range m.dirs {
-		if strings.HasPrefix(clean, rp) {
-			return true
+	if len(m.dirs) > 0 {
+		sep := string(filepath.Separator)
+		cur := clean
+		for cur != "" {
+			if _, ok := m.dirs[cur]; ok {
+				return true
+			}
+			trimmed := strings.TrimSuffix(cur, sep)
+			idx := strings.LastIndex(trimmed, sep)
+			if idx < 0 {
+				break
+			}
+			cur = trimmed[:idx+len(sep)]
 		}
 	}
 	_, ok := m.files[clean]
-	if ok {
-		return true
-	}
-	return false
+	return ok
 }
 
 func copyDuplicatePath(path string, index int) string {
@@ -142,17 +154,31 @@ func copyDuplicatePath(path string, index int) string {
 	return filepath.Join(dir, name+"_"+strconv.Itoa(index)+ext)
 }
 
-func resolveCopyDestination(path string) (string, error) {
+// copyDuplicateResolver 在单请求内按基础目标路径缓存已探测起始序号, 避免每次从 1 重扫.
+type copyDuplicateResolver struct {
+	nextIndex map[string]int
+}
+
+func newCopyDuplicateResolver() *copyDuplicateResolver {
+	return &copyDuplicateResolver{nextIndex: make(map[string]int)}
+}
+
+func (r *copyDuplicateResolver) resolve(path string) (string, error) {
 	if _, err := os.Stat(path); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return path, nil
 		}
 		return "", err
 	}
-	for i := 1; i <= 10000; i++ {
+	start := r.nextIndex[path]
+	if start < 1 {
+		start = 1
+	}
+	for i := start; i <= 10000; i++ {
 		candidate := copyDuplicatePath(path, i)
 		if _, err := os.Stat(candidate); err != nil {
 			if errors.Is(err, os.ErrNotExist) {
+				r.nextIndex[path] = i
 				return candidate, nil
 			}
 			return "", err
@@ -161,7 +187,7 @@ func resolveCopyDestination(path string) (string, error) {
 	return "", errors.New(msg.TargetAlreadyExists)
 }
 
-func resolveFileBatchActionDestination(rootPath string, destAbs string, srcAbs string, isDir bool, action string, copyDuplicate bool) (string, error) {
+func resolveFileBatchActionDestination(scope *instancefs.RootScope, dups *copyDuplicateResolver, destAbs string, srcAbs string, isDir bool, action string, copyDuplicate bool) (string, error) {
 	dstAbs := destAbs
 	if action != "copy" && action != "move" {
 		return dstAbs, nil
@@ -170,13 +196,13 @@ func resolveFileBatchActionDestination(rootPath string, destAbs string, srcAbs s
 	dstAbs = filepath.Join(destAbs, filepath.Base(srcAbs))
 	if action == "copy" && copyDuplicate {
 		var err error
-		dstAbs, err = resolveCopyDestination(dstAbs)
+		dstAbs, err = dups.resolve(dstAbs)
 		if err != nil {
 			return "", err
 		}
 	}
 
-	if err := instancefs.EnsurePathComponentsWithinRoot(rootPath, dstAbs, false); err != nil {
+	if err := scope.EnsurePathComponents(dstAbs, false); err != nil {
 		return "", err
 	}
 
@@ -202,7 +228,13 @@ func fileBatchMoveFailReason(err error) string {
 	return batchFailureReason(err)
 }
 
-func removeEmptyDirectoryTreeWithinRoot(ctx context.Context, rootPath string, targetPath string) error {
+func removeEmptyDirectoryTreeWithinRoot(ctx context.Context, scope *instancefs.RootScope, targetPath string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := scope.EnsurePathComponents(targetPath, true); err != nil {
+		return err
+	}
 	dirs := make([]string, 0)
 	if err := filepath.WalkDir(targetPath, func(path string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -211,9 +243,7 @@ func removeEmptyDirectoryTreeWithinRoot(ctx context.Context, rootPath string, ta
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := instancefs.EnsurePathComponentsWithinRoot(rootPath, path, true); err != nil {
-			return err
-		}
+		// 删除阶段 RemoveEmptyDirectory 仍做路径校验, walk 阶段仅判定类型与 symlink.
 		if entry.Type()&os.ModeSymlink != 0 {
 			return errors.New(msg.PathOutsideInstanceRoot)
 		}
@@ -241,7 +271,7 @@ func removeEmptyDirectoryTreeWithinRoot(ctx context.Context, rootPath string, ta
 		if len(entries) > 0 {
 			continue
 		}
-		if err := instancefs.RemoveEmptyDirectoryWithinRoot(rootPath, dirs[i]); err != nil {
+		if err := scope.RemoveEmptyDirectory(dirs[i]); err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				continue
 			}
@@ -251,18 +281,18 @@ func removeEmptyDirectoryTreeWithinRoot(ctx context.Context, rootPath string, ta
 	return nil
 }
 
-func removeMovedDirectorySourceWithinRoot(ctx context.Context, rootPath string, targetPath string, hasExcludeRules bool) error {
+func removeMovedDirectorySourceWithinRoot(ctx context.Context, scope *instancefs.RootScope, targetPath string, hasExcludeRules bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if hasExcludeRules {
-		return removeEmptyDirectoryTreeWithinRoot(ctx, rootPath, targetPath)
+		return removeEmptyDirectoryTreeWithinRoot(ctx, scope, targetPath)
 	}
-	return removeDirectoryWithinRootRespectingExcludes(ctx, rootPath, targetPath, fileBatchExcludeMatcher{})
+	return removeDirectoryWithinRootRespectingExcludes(ctx, scope, targetPath, fileBatchExcludeMatcher{})
 }
 
-func removeDirectoryWithinRootRespectingExcludes(ctx context.Context, rootPath string, targetPath string, excludes fileBatchExcludeMatcher) error {
-	if err := instancefs.EnsurePathComponentsWithinRoot(rootPath, targetPath, false); err != nil {
+func removeDirectoryWithinRootRespectingExcludes(ctx context.Context, scope *instancefs.RootScope, targetPath string, excludes fileBatchExcludeMatcher) error {
+	if err := scope.EnsurePathComponents(targetPath, false); err != nil {
 		return err
 	}
 
@@ -272,11 +302,18 @@ func removeDirectoryWithinRootRespectingExcludes(ctx context.Context, rootPath s
 	}
 	entries := make([]deleteEntry, 0)
 	partial := &instancefs.PartialDeleteError{}
+	addFailure := func(path string, isDir bool, reason error) {
+		partial.Failures = append(partial.Failures, instancefs.DeleteFailure{
+			Path:   scope.RelativeDeleteFailurePath(path),
+			IsDir:  isDir,
+			Reason: reason,
+		})
+	}
 
 	if err := filepath.WalkDir(targetPath, func(path string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			isDir := entry != nil && entry.IsDir()
-			partial.Failures = append(partial.Failures, instancefs.DeleteFailure{Path: instancefs.RelativeDeleteFailurePath(rootPath, path), IsDir: isDir, Reason: walkErr})
+			addFailure(path, isDir, walkErr)
 			if entry != nil && entry.IsDir() {
 				return filepath.SkipDir
 			}
@@ -285,13 +322,7 @@ func removeDirectoryWithinRootRespectingExcludes(ctx context.Context, rootPath s
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := instancefs.EnsurePathComponentsWithinRoot(rootPath, path, false); err != nil {
-			partial.Failures = append(partial.Failures, instancefs.DeleteFailure{Path: instancefs.RelativeDeleteFailurePath(rootPath, path), IsDir: entry.IsDir(), Reason: err})
-			if entry.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
+		// 路径完整性在删除阶段逐项校验, walk 阶段仅判定类型与排除规则.
 		isDir := entry.IsDir()
 		if path != targetPath && excludes.excludes(path, isDir) {
 			if isDir {
@@ -321,29 +352,29 @@ func removeDirectoryWithinRootRespectingExcludes(ctx context.Context, rootPath s
 				if errors.Is(err, os.ErrNotExist) {
 					continue
 				}
-				partial.Failures = append(partial.Failures, instancefs.DeleteFailure{Path: instancefs.RelativeDeleteFailurePath(rootPath, entry.path), IsDir: true, Reason: err})
+				addFailure(entry.path, true, err)
 				continue
 			}
 			if len(dirEntries) > 0 && excludes.empty() {
-				partial.Failures = append(partial.Failures, instancefs.DeleteFailure{Path: instancefs.RelativeDeleteFailurePath(rootPath, entry.path), IsDir: true, Reason: errors.New(msg.PartialDeleteFailed)})
+				addFailure(entry.path, true, errors.New(msg.PartialDeleteFailed))
 				continue
 			}
 			if len(dirEntries) > 0 {
 				continue
 			}
-			if err := instancefs.RemoveEmptyDirectoryWithinRoot(rootPath, entry.path); err != nil {
+			if err := scope.RemoveEmptyDirectory(entry.path); err != nil {
 				if errors.Is(err, os.ErrNotExist) {
 					continue
 				}
-				partial.Failures = append(partial.Failures, instancefs.DeleteFailure{Path: instancefs.RelativeDeleteFailurePath(rootPath, entry.path), IsDir: true, Reason: err})
+				addFailure(entry.path, true, err)
 			}
 			continue
 		}
-		if err := instancefs.RemoveFileWithinRoot(rootPath, entry.path); err != nil {
+		if err := scope.RemoveFile(entry.path); err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				continue
 			}
-			partial.Failures = append(partial.Failures, instancefs.DeleteFailure{Path: instancefs.RelativeDeleteFailurePath(rootPath, entry.path), Reason: err})
+			addFailure(entry.path, false, err)
 		}
 	}
 	if len(partial.Failures) > 0 {
@@ -389,18 +420,22 @@ func HandleApiFileBatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Resolve destination directory (copy/move use current file list directory).
-	destRoot, destRel, err := instancefs.ResolveInstanceFilePath(sp, req.DestDir)
+	// 解析一次 InstanceFS 与 RootScope, 整个批次复用 root 解析结果, 避免逐规则重复 EvalSymlinks.
+	fs, err := instancefs.NewFromProcess(sp)
 	if writeError(w, http.StatusBadRequest, msg.FilePathInvalid, err) {
 		return
 	}
-	destAbs := destRoot
-	rootPath := destRoot
-	if destRel != "" {
-		destAbs = filepath.Join(destRoot, filepath.FromSlash(destRel))
+	destSafe, err := fs.Resolve(req.DestDir)
+	if writeError(w, http.StatusBadRequest, msg.FilePathInvalid, err) {
+		return
 	}
+	destAbs := destSafe.AbsPath()
 	if destAbs == "" {
 		web.WriteAPIError(w, http.StatusBadRequest, msg.FilePathInvalid, errors.New(msg.TargetPathEmpty))
+		return
+	}
+	scope, err := fs.RootScope()
+	if writeError(w, http.StatusBadRequest, msg.FilePathInvalid, err) {
 		return
 	}
 	if action != "delete" {
@@ -412,19 +447,20 @@ func HandleApiFileBatch(w http.ResponseWriter, r *http.Request) {
 			web.WriteAPIError(w, http.StatusBadRequest, msg.FilePathInvalid, errors.New(msg.DestinationNotDirectory))
 			return
 		}
-		if err := instancefs.EnsureResolvedPathWithinInstanceRoot(sp, destAbs); err != nil {
+		if err := scope.EnsureWithinRoot(destAbs, false); err != nil {
 			web.WriteAPIError(w, http.StatusBadRequest, msg.FilePathInvalid, err)
 			return
 		}
-		if err := instancefs.EnsurePathComponentsWithinRoot(rootPath, destAbs, true); err != nil {
+		if err := scope.EnsurePathComponents(destAbs, true); err != nil {
 			web.WriteAPIError(w, http.StatusBadRequest, msg.FilePathInvalid, err)
 			return
 		}
 	}
-	excludes, err := resolveFileBatchExcludeMatcher(sp, rootPath, req.Exclude)
+	excludes, err := resolveFileBatchExcludeMatcher(fs, scope, req.Exclude)
 	if writeError(w, http.StatusBadRequest, msg.FilePathInvalid, err) {
 		return
 	}
+	dups := newCopyDuplicateResolver()
 
 	// SSE-like response.
 	sse, release, ok := web.BeginSSELimited(w, r)
@@ -532,17 +568,17 @@ func HandleApiFileBatch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		srcRoot, srcRel, err := instancefs.ResolveInstanceFilePath(sp, rule.Path)
+		srcSafe, err := fs.Resolve(rule.Path)
 		if err != nil {
 			fail(rule.Path, msg.FilePathInvalid, rule.IsDir)
 			continue
 		}
-		if srcRel == "" {
+		if srcSafe.RelSlash() == "" {
 			fail(rule.Path, msg.FilePathRequired, rule.IsDir)
 			continue
 		}
-		srcAbs := filepath.Join(srcRoot, filepath.FromSlash(srcRel))
-		if err := instancefs.EnsureResolvedPathWithinInstanceRoot(sp, srcAbs); err != nil {
+		srcAbs := srcSafe.AbsPath()
+		if err := scope.EnsureWithinRoot(srcAbs, false); err != nil {
 			fail(rule.Path, msg.FilePathInvalid, rule.IsDir)
 			continue
 		}
@@ -565,7 +601,7 @@ func HandleApiFileBatch(w http.ResponseWriter, r *http.Request) {
 		isDir := info.Mode()&os.ModeSymlink == 0 && info.IsDir()
 		dstAbs := destAbs
 		if action == "copy" || action == "move" {
-			dstAbs, err = resolveFileBatchActionDestination(rootPath, destAbs, srcAbs, isDir, action, req.CopyDuplicate)
+			dstAbs, err = resolveFileBatchActionDestination(scope, dups, destAbs, srcAbs, isDir, action, req.CopyDuplicate)
 			if err != nil {
 				fail(rule.Path, batchFailureReason(err), isDir)
 				continue
@@ -577,7 +613,7 @@ func HandleApiFileBatch(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			if isDir {
-				if err := removeDirectoryWithinRootRespectingExcludes(r.Context(), rootPath, srcAbs, excludes); err != nil {
+				if err := removeDirectoryWithinRootRespectingExcludes(r.Context(), scope, srcAbs, excludes); err != nil {
 					if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 						return
 					}
@@ -587,7 +623,7 @@ func HandleApiFileBatch(w http.ResponseWriter, r *http.Request) {
 				success()
 				continue
 			}
-			if err := instancefs.RemoveFileWithinRoot(rootPath, srcAbs); err != nil {
+			if err := scope.RemoveFile(srcAbs); err != nil {
 				fail(rule.Path, deleteFailureReason(err), false)
 				continue
 			}
@@ -596,9 +632,32 @@ func HandleApiFileBatch(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if isDir {
+			// 目录 move 快速路径: 无 exclude 且目标不存在时, 尝试单次 os.Rename 移动整个目录.
+			// 任一步失败 (含跨卷) 均回退到下面的逐文件合并路径, 目标已存在时也走合并路径.
+			if action == "move" && len(req.Exclude) == 0 {
+				if _, statErr := os.Lstat(dstAbs); errors.Is(statErr, os.ErrNotExist) {
+					renamed, mvErr := moveDirectoryWithinRootFast(scope, srcAbs, dstAbs)
+					if mvErr == nil {
+						success()
+						continue
+					}
+					if renamed {
+						// 目录已移动, 仅 SyncDir 等后续步骤失败: 不再回退, 避免重复操作.
+						if errors.Is(mvErr, context.Canceled) || errors.Is(mvErr, context.DeadlineExceeded) {
+							return
+						}
+						fail(rule.Path, batchFailureReason(mvErr), true)
+						continue
+					}
+					if errors.Is(mvErr, context.Canceled) || errors.Is(mvErr, context.DeadlineExceeded) {
+						return
+					}
+				}
+			}
+
 			// Always ensure destination directory exists, even if it ends up empty
 			// (e.g. everything inside is excluded).
-			if err := instancefs.EnsureDirectoryWithinRoot(rootPath, dstAbs); err != nil {
+			if err := scope.EnsureDirectory(dstAbs); err != nil {
 				fail(rule.Path, batchFailureReason(err), true)
 				continue
 			}
@@ -657,7 +716,7 @@ func HandleApiFileBatch(w http.ResponseWriter, r *http.Request) {
 					return nil
 				}
 				dstPath := filepath.Join(dstAbs, rel)
-				if err := instancefs.EnsurePathComponentsWithinRoot(rootPath, dstPath, false); err != nil {
+				if err := scope.EnsurePathComponents(dstPath, false); err != nil {
 					fail(filepath.ToSlash(srcPath), batchFailureReason(err), srcIsDir)
 					if sseFailed.Load() {
 						return getSseErr()
@@ -668,7 +727,7 @@ func HandleApiFileBatch(w http.ResponseWriter, r *http.Request) {
 					return nil
 				}
 				if srcIsDir {
-					if err := instancefs.EnsureDirectoryWithinRoot(rootPath, dstPath); err != nil {
+					if err := scope.EnsureDirectory(dstPath); err != nil {
 						fail(filepath.ToSlash(srcPath), batchFailureReason(err), true)
 						if sseFailed.Load() {
 							return getSseErr()
@@ -686,7 +745,7 @@ func HandleApiFileBatch(w http.ResponseWriter, r *http.Request) {
 					return nil
 				}
 				if action == "copy" && req.CopyDuplicate {
-					dstPath, err = resolveCopyDestination(dstPath)
+					dstPath, err = dups.resolve(dstPath)
 					if err != nil {
 						fail(filepath.ToSlash(srcPath), batchFailureReason(err), false)
 						if sseFailed.Load() {
@@ -694,7 +753,7 @@ func HandleApiFileBatch(w http.ResponseWriter, r *http.Request) {
 						}
 						return nil
 					}
-					if err := instancefs.EnsurePathComponentsWithinRoot(rootPath, dstPath, false); err != nil {
+					if err := scope.EnsurePathComponents(dstPath, false); err != nil {
 						fail(filepath.ToSlash(srcPath), batchFailureReason(err), false)
 						if sseFailed.Load() {
 							return getSseErr()
@@ -703,9 +762,9 @@ func HandleApiFileBatch(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 				if action == "copy" {
-					err = instancefs.CopyFileAtomicWithinRoot(rootPath, srcPath, dstPath, st.Mode(), req.Overwrite && !req.CopyDuplicate)
+					err = scope.CopyFileAtomic(r.Context(), srcPath, dstPath, st.Mode(), req.Overwrite && !req.CopyDuplicate)
 				} else {
-					err = moveFileWithinRoot(r.Context(), rootPath, srcPath, dstPath, st.Mode(), req.Overwrite)
+					err = moveFileWithinRoot(r.Context(), scope, srcPath, dstPath, st.Mode(), req.Overwrite)
 				}
 				if err != nil {
 					if errors.Is(err, os.ErrExist) {
@@ -742,7 +801,7 @@ func HandleApiFileBatch(w http.ResponseWriter, r *http.Request) {
 				if failCount != dirFailCountBeforeMove {
 					continue
 				}
-				if err := removeMovedDirectorySourceWithinRoot(r.Context(), rootPath, srcAbs, len(req.Exclude) > 0); err != nil {
+				if err := removeMovedDirectorySourceWithinRoot(r.Context(), scope, srcAbs, len(req.Exclude) > 0); err != nil {
 					if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 						return
 					}
@@ -758,7 +817,7 @@ func HandleApiFileBatch(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if action == "copy" {
-			if err := instancefs.CopyFileAtomicWithinRoot(rootPath, srcAbs, dstAbs, info.Mode(), req.Overwrite && !req.CopyDuplicate); err != nil {
+			if err := scope.CopyFileAtomic(r.Context(), srcAbs, dstAbs, info.Mode(), req.Overwrite && !req.CopyDuplicate); err != nil {
 				if errors.Is(err, os.ErrExist) {
 					fail(rule.Path, msg.TargetAlreadyExists, false)
 					continue
@@ -780,11 +839,11 @@ func HandleApiFileBatch(w http.ResponseWriter, r *http.Request) {
 					continue
 				}
 			}
-			if err := instancefs.EnsurePathComponentsWithinRoot(rootPath, dstAbs, false); err != nil {
+			if err := scope.EnsurePathComponents(dstAbs, false); err != nil {
 				fail(rule.Path, batchFailureReason(err), false)
 				continue
 			}
-			if err := moveFileWithinRoot(r.Context(), rootPath, srcAbs, dstAbs, info.Mode(), req.Overwrite); err != nil {
+			if err := moveFileWithinRoot(r.Context(), scope, srcAbs, dstAbs, info.Mode(), req.Overwrite); err != nil {
 				if errors.Is(err, os.ErrExist) {
 					fail(rule.Path, msg.TargetAlreadyExists, false)
 					continue

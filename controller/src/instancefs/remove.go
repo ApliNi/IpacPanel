@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 )
 
 // DeleteFailure records a single file or directory that failed to be deleted.
@@ -37,24 +36,11 @@ func (e *PartialDeleteError) Unwrap() error {
 	return e.Failures[0].Reason
 }
 
-func (e *PartialDeleteError) add(rootPath string, path string, isDir bool, reason error) {
+func (s *RootScope) addFailure(partial *PartialDeleteError, path string, isDir bool, reason error) {
 	if reason == nil {
 		return
 	}
-	e.Failures = append(e.Failures, DeleteFailure{Path: RelativeDeleteFailurePath(rootPath, path), IsDir: isDir, Reason: reason})
-}
-
-func RelativeDeleteFailurePath(rootPath string, path string) string {
-	if _, rel, err := alignPathWithinRoot(rootPath, path); err == nil && rel != "." && rel != "" {
-		return filepath.ToSlash(rel)
-	}
-	rootPath = filepath.Clean(rootPath)
-	path = filepath.Clean(path)
-	rel, err := filepath.Rel(rootPath, path)
-	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return filepath.Base(path)
-	}
-	return filepath.ToSlash(rel)
+	partial.Failures = append(partial.Failures, DeleteFailure{Path: s.RelativeDeleteFailurePath(path), IsDir: isDir, Reason: reason})
 }
 
 func (fs *InstanceFS) DeleteExisting(relativePath string) (SafePath, bool, error) {
@@ -62,22 +48,26 @@ func (fs *InstanceFS) DeleteExisting(relativePath string) (SafePath, bool, error
 	if err != nil {
 		return SafePath{}, false, err
 	}
-
-	if info.IsDir() {
-		return safePath, true, RemoveAllWithinRootBestEffort(fs.rootPath, safePath.AbsPath())
+	scope, err := fs.RootScope()
+	if err != nil {
+		return SafePath{}, false, err
 	}
-	return safePath, false, RemoveFileWithinRoot(fs.rootPath, safePath.AbsPath())
+	if info.IsDir() {
+		return safePath, true, scope.RemoveAllBestEffort(safePath.AbsPath())
+	}
+	return safePath, false, scope.RemoveFile(safePath.AbsPath())
 }
 
-func RemoveFileWithinRoot(rootPath string, targetPath string) error {
-	_, rel, err := alignPathWithinRoot(rootPath, targetPath)
+// RemoveFile 在 root 内删除单个文件 (目录需用 RemoveEmptyDirectory).
+func (s *RootScope) RemoveFile(targetPath string) error {
+	rel, err := s.alignRel(targetPath)
 	if err != nil {
 		return err
 	}
 	if rel == "." {
 		return ErrPathOutsideInstanceRoot
 	}
-	if err := EnsurePathComponentsWithinRoot(rootPath, targetPath, false); err != nil {
+	if err := ensureComponentsFromRel(s.rootReal, rel, false); err != nil {
 		return err
 	}
 	info, err := os.Lstat(targetPath)
@@ -90,15 +80,16 @@ func RemoveFileWithinRoot(rootPath string, targetPath string) error {
 	return os.Remove(targetPath)
 }
 
-func RemoveEmptyDirectoryWithinRoot(rootPath string, targetPath string) error {
-	_, rel, err := alignPathWithinRoot(rootPath, targetPath)
+// RemoveEmptyDirectory 删除空目录 (symlink 直接移除). 非空目录返回错误.
+func (s *RootScope) RemoveEmptyDirectory(targetPath string) error {
+	rel, err := s.alignRel(targetPath)
 	if err != nil {
 		return err
 	}
 	if rel == "." {
 		return ErrPathOutsideInstanceRoot
 	}
-	if err := EnsurePathComponentsWithinRoot(rootPath, targetPath, false); err != nil {
+	if err := ensureComponentsFromRel(s.rootReal, rel, false); err != nil {
 		return err
 	}
 	info, err := os.Lstat(targetPath)
@@ -114,23 +105,17 @@ func RemoveEmptyDirectoryWithinRoot(rootPath string, targetPath string) error {
 	return os.Remove(targetPath)
 }
 
-// RemoveAllWithinRootBestEffort walks the directory tree rooted at targetPath
-// and deletes every file and directory entry. Symlinks are skipped (safety
-// check). Instead of aborting on the first error, it continues and aggregates
-// all failures into a *PartialDeleteError (nil if all succeeded).
-//
-// The function does NOT roll back: entries that were successfully deleted stay
-// deleted. The returned error (if any) describes only the entries that could
-// not be removed.
-func RemoveAllWithinRootBestEffort(rootPath string, targetPath string) error {
-	_, rel, err := alignPathWithinRoot(rootPath, targetPath)
+// RemoveAllBestEffort 递归删除目录树, 保留 symlink 跳过与部分失败聚合语义.
+// 删除失败不会中止, 而是汇总为 *PartialDeleteError; 已删除的条目不会回滚.
+func (s *RootScope) RemoveAllBestEffort(targetPath string) error {
+	rel, err := s.alignRel(targetPath)
 	if err != nil {
 		return err
 	}
 	if rel == "." {
 		return ErrPathOutsideInstanceRoot
 	}
-	if err := EnsurePathComponentsWithinRoot(rootPath, targetPath, false); err != nil {
+	if err := ensureComponentsFromRel(s.rootReal, rel, false); err != nil {
 		return err
 	}
 
@@ -152,7 +137,7 @@ func RemoveAllWithinRootBestEffort(rootPath string, targetPath string) error {
 			}
 			return nil
 		}
-		if pathErr := EnsurePathComponentsWithinRoot(rootPath, path, false); pathErr != nil {
+		if pathErr := s.EnsurePathComponents(path, false); pathErr != nil {
 			entries = append(entries, entryInfo{path: path, walkErr: pathErr})
 			if entry.IsDir() {
 				return filepath.SkipDir
@@ -178,22 +163,22 @@ func RemoveAllWithinRootBestEffort(rootPath string, targetPath string) error {
 	for i := len(entries) - 1; i >= 0; i-- {
 		e := entries[i]
 		if e.walkErr != nil {
-			partial.add(rootPath, e.path, e.isDir, e.walkErr)
+			s.addFailure(partial, e.path, e.isDir, e.walkErr)
 			continue
 		}
 		if e.isDir {
-			rmErr := RemoveEmptyDirectoryWithinRoot(rootPath, e.path)
+			rmErr := s.RemoveEmptyDirectory(e.path)
 			if rmErr != nil {
 				if errors.Is(rmErr, os.ErrNotExist) {
 					continue
 				}
-				partial.add(rootPath, e.path, true, rmErr)
+				s.addFailure(partial, e.path, true, rmErr)
 			}
 			continue
 		}
-		rmErr := RemoveFileWithinRoot(rootPath, e.path)
+		rmErr := s.RemoveFile(e.path)
 		if rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
-			partial.add(rootPath, e.path, false, rmErr)
+			s.addFailure(partial, e.path, false, rmErr)
 		}
 	}
 
