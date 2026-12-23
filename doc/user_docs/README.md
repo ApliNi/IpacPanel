@@ -123,7 +123,7 @@ Linux 下可能需要手动设置执行权限:
 
 **快捷键**
 
-- `Ctrl+C`: 选中文本时复制终端内容, 未选中文本时确认后发送中断
+- `Ctrl+C`: 选中文本时复制终端内容, 未选中文本时根据 `SETTINGS > WEB UI` 中的 `terminal.ctrl_c_confirm` 配置确认后发送中断或直接发送中断 (默认需要确认)
 - `Ctrl+V`: 向终端粘贴文本
 - `Alt + 鼠标滚轮`: 快速滚动
 - `Alt + 左键单击`: 将光标移动到此处
@@ -198,7 +198,7 @@ SQLite 存储模式支持长期存储, 可用于存储长达数月或数年的�
 
 ## 设置
 
-设置页面包含 `CONFIG`, `UPDATE`, `DEBUG` 三个主页面, 其中 `CONFIG` 下分为 `OPTIONS`, `METRICS`, `WEB`, `POW`.
+设置页面包含 `CONFIG`, `WEB UI`, `USER`, `UPDATE`, `DEBUG` 五个主页面, 其中 `CONFIG` 下分为 `OPTIONS`, `METRICS`, `WEB`, `POW`.
 
 具体配置文件字段, 默认值和注释请参考 [配置文件](./data_config.yml.md).
 
@@ -213,6 +213,11 @@ SQLite 存储模式支持长期存储, 可用于存储长达数月或数年的�
 `CONFIG > METRICS` 可控制仪表板指标采集, 公开访问和存储方式.
 - 公开仪表板允许未登录访问仪表板
 - 存储模式和数据保留策略可结合仪表板章节选择
+
+**WEB UI 设置**
+
+`WEB UI` 可配置仅保存在当前浏览器 localStorage 中的界面选项.
+- `terminal.ctrl_c_confirm`: 未选中文本时按下 `Ctrl+C` 是否需二次确认再发送中断信号, 默认开启
 
 **在线更新**
 

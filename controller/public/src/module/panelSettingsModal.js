@@ -3,6 +3,7 @@ import { abortControllerUpdateUpload, completeControllerUpdateUpload, initContro
 import { clearTimer, closeAnimatedModal, delay, formatFileSize, getUploadErrorText, openAnimatedModal, withActionsDisabled } from '../utils/utils.js';
 import { fetchSettings, restartController, stopDaemon, updateSettings } from '../api/settings.js';
 import { InputValidation } from '../utils/inputValidation.js';
+import { getWebUiCtrlCConfirm, setWebUiCtrlCConfirm } from '../utils/webUiSettings.js';
 import { showAlert, showConfirm } from './dialog.js';
 import { bootUserManageTab, USER_SCOPE_TEXT_MAX_LENGTH } from './userManageTab.js';
 
@@ -282,7 +283,24 @@ mainModalOverlay.insertAdjacentHTML('beforeend', /*html*/`
 						</div>
 					</div>
 				</div>
-				<div id="panelSettingsWebUiPage" class="panel-settings-page"></div>
+				<form id="panelSettingsWebUiPage" class="panel-settings-page" novalidate>
+					<div class="field-group field-group-dynamic-label">
+						<label class="checkbox-group instance-advanced-toggle">
+							<input id="panelSettingsWebUiCtrlCConfirm" type="checkbox" autocomplete="off">
+							<span>terminal.ctrl_c_confirm</span>
+						</label>
+						<div class="file-action-static instance-advanced-note">
+							未选中文本时, 按下 Ctrl+C 需确认后再发送中断信号 (仅保存于当前浏览器)
+						</div>
+					</div>
+					<div class="modal-actions modal-actions-split">
+						<span id="panelSettingsWebUiStatus" aria-live="polite"></span>
+						<div class="modal-actions-group">
+							<button id="panelSettingsWebUiCancel" class="btn" type="button">CANCEL</button>
+							<button id="panelSettingsWebUiSave" class="btn btn-start" type="submit">SAVE</button>
+						</div>
+					</div>
+				</form>
 				<div id="panelSettingsUploadPage" class="panel-settings-page">
 					<div class="controller-update-body">
 						<div class="field-group">
@@ -457,6 +475,9 @@ const dom = {
 	powPage: document.getElementById('panelSettingsPowPage'),
 	debugPage: document.getElementById('panelSettingsDebugPage'),
 	webUiPage: document.getElementById('panelSettingsWebUiPage'),
+	webUiCtrlCConfirm: document.getElementById('panelSettingsWebUiCtrlCConfirm'),
+	webUiCancel: document.getElementById('panelSettingsWebUiCancel'),
+	webUiStatus: document.getElementById('panelSettingsWebUiStatus'),
 	uploadPage: document.getElementById('panelSettingsUploadPage'),
 	userPageMe: document.getElementById('userManagePageMe'),
 	userPageUsers: document.getElementById('userManagePageUsers'),
@@ -723,6 +744,19 @@ const setDebugStatus = (text, error = false) => {
 	if (!dom.debugStatus) return;
 	dom.debugStatus.textContent = String(text || '');
 	dom.debugStatus.classList.toggle('error', !!error);
+};
+
+const setWebUiStatus = (text, error = false) => {
+	if (!dom.webUiStatus) return;
+	dom.webUiStatus.textContent = String(text || '');
+	dom.webUiStatus.classList.toggle('error', !!error);
+};
+
+const renderWebUiSettings = () => {
+	if (dom.webUiCtrlCConfirm) {
+		dom.webUiCtrlCConfirm.checked = getWebUiCtrlCConfirm();
+	}
+	setWebUiStatus('');
 };
 
 const setSettingsSaveDisabled = (disabled) => {
@@ -1070,6 +1104,17 @@ const saveDebugSettings = async () => {
 	return true;
 };
 
+const saveWebUiSettings = () => {
+	const saved = setWebUiCtrlCConfirm(!!dom.webUiCtrlCConfirm?.checked);
+	if (!saved) {
+		setWebUiStatus('SAVE WEB UI FAILED', true);
+		return false;
+	}
+	setWebUiStatus('SAVED');
+	closeModal();
+	return true;
+};
+
 const restartControllerFromSettings = async () => {
 	const ok = await showConfirm('确认后管理进程将会重启. 实例进程会继续运行, 页面可能短暂断开.', { title: 'RESTART CONTROLLER', okText: 'RESTART' });
 	if (!ok) return false;
@@ -1350,6 +1395,11 @@ const bindEvents = () => {
 	dom.webCancel.addEventListener('click', closeModal);
 	dom.powCancel.addEventListener('click', closeModal);
 	dom.debugCancel.addEventListener('click', closeModal);
+	dom.webUiPage.addEventListener('submit', (event) => {
+		event.preventDefault();
+		saveWebUiSettings();
+	});
+	dom.webUiCancel.addEventListener('click', closeModal);
 	dom.optionsPage.addEventListener('submit', (event) => {
 		event.preventDefault();
 		void withActionsDisabled(dom.optionsPage.querySelector('.modal-actions'), saveSettings);
@@ -1420,6 +1470,7 @@ export const bootPanelSettingsModal = () => {
 
 			openAnimatedModal(dom.modal);
 			renderStatus({ clearSelectedFile: true });
+			renderWebUiSettings();
 
 			if (!isAdmin) {
 				await applyMainPage('user', 'me');

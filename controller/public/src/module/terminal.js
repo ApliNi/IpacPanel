@@ -4,6 +4,7 @@ import { controlInstance, createWebSocket, fetchInstance } from '../api/instance
 import { normalizeTerminalMode, terminalMode } from '../utils/enum.js';
 import { icons } from '../utils/icon.js';
 import { InputValidation } from '../utils/inputValidation.js';
+import { getWebUiCtrlCConfirm } from '../utils/webUiSettings.js';
 import { showAlert, showConfirm } from './dialog.js';
 const getTerminalRuntime = () => {
 	const win = window;
@@ -1062,7 +1063,10 @@ const initTerminal = (historySize) => {
 				void copyTextToClipboard(selection);
 				return false;
 			}
-
+			if (!getWebUiCtrlCConfirm()) {
+				sendSocketInput('\x03');
+				return false;
+			}
 			// No selection: confirm before sending ^C to the running process.
 			if (cardState.ctrlCConfirming) {
 				return false;
