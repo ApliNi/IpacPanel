@@ -24,7 +24,7 @@ export const renderFileUploadSummaryText = ({ success = 0, total = 0, failed = 0
 	return summaryText;
 };
 
-export const buildFileUploadItemNode = (item) => {
+export const buildFileUploadItemNode = (item, onRow) => {
 	const percentBar = ceilTo(item.progress || 0, 5);
 	const hasError = !!item.errorMessage;
 	const row = document.createElement('div');
@@ -68,6 +68,9 @@ export const buildFileUploadItemNode = (item) => {
 	progress.appendChild(bar);
 
 	row.append(head, meta, error, progress);
+	if (typeof onRow === 'function') {
+		onRow(item?.id, row);
+	}
 	return row;
 };
 
@@ -102,32 +105,31 @@ export const applyFileUploadItemView = (row, item) => {
 };
 
 /**
- * 计算文件夹组的聚合数据
- * @param {{ children: Array }} group
+ * 读取文件夹组的聚合数据 (O(1), 直接读取增量维护的缓存字段).
+ * 全量重算由控制器在批量加入/移除子项时执行.
+ * @param {{ children: Array, loaded?: number, size?: number, doneCount?: number, failedCount?: number }} group
  * @returns {{ totalLoaded: number, totalSize: number, doneCount: number, totalCount: number, failedCount: number, progress: number }}
  */
 export const computeFolderGroupAggregates = (group) => {
-	const children = group?.children || [];
-	let totalLoaded = 0;
-	let totalSize = 0;
-	let doneCount = 0;
-	let failedCount = 0;
-	for (const child of children) {
-		totalLoaded += child.loaded || 0;
-		totalSize += child.size || 0;
-		if (child.status === 'DONE') doneCount += 1;
-		if (child.status === 'FAILED') failedCount += 1;
-	}
-	const progress = totalSize > 0 ? (totalLoaded / totalSize) * 100 : 0;
-	return { totalLoaded, totalSize, doneCount, totalCount: children.length, failedCount, progress };
+	const totalSize = Math.max(0, Number(group?.size) || 0);
+	const totalLoaded = Math.max(0, Number(group?.loaded) || 0);
+	return {
+		totalLoaded,
+		totalSize,
+		doneCount: Math.max(0, Number(group?.doneCount) || 0),
+		totalCount: Array.isArray(group?.children) ? group.children.length : 0,
+		failedCount: Math.max(0, Number(group?.failedCount) || 0),
+		progress: totalSize > 0 ? (totalLoaded / totalSize) * 100 : 0,
+	};
 };
 
 /**
- * 构建文件夹组 DOM (折叠状态)
+ * 构建文件夹组 DOM (折叠状态); 折叠时惰性构建子行.
  * @param {{ id: string, name: string, expanded: boolean, children: Array }} group
+ * @param {(id: string, node: HTMLElement) => void} [onRow] 行元素登记回调
  * @returns {HTMLDivElement}
  */
-export const buildFileUploadFolderGroupNode = (group) => {
+export const buildFileUploadFolderGroupNode = (group, onRow) => {
 	const isScanning = group.scanState === 'scanning';
 	const aggregates = isScanning ? null : computeFolderGroupAggregates(group);
 	const container = document.createElement('div');
@@ -184,12 +186,18 @@ export const buildFileUploadFolderGroupNode = (group) => {
 	if (!group.expanded || isScanning) {
 		childrenContainer.classList.add('hidden');
 	}
-	if (!isScanning) {
-		// 已完成的子项行不重复渲染至 DOM, 保持聚合数据稳定
-		childrenContainer.append(...group.children.filter((c) => c.status !== 'DONE').map(buildFileUploadItemNode));
+	if (!isScanning && group.expanded) {
+		// 折叠态不构建子行; 已完成的子项不渲染至 DOM, 保持聚合数据稳定
+		const childRows = group.children
+			.filter((c) => c.status !== 'DONE')
+			.map((c) => buildFileUploadItemNode(c, onRow));
+		childrenContainer.append(...childRows);
 	}
 
 	container.append(header, meta, progress, childrenContainer);
+	if (typeof onRow === 'function') {
+		onRow(group?.id, container);
+	}
 	return container;
 };
 
