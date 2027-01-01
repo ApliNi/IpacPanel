@@ -16,7 +16,7 @@ require (
 	github.com/klauspost/compress v1.20.2
 	github.com/shirou/gopsutil/v4 v4.26.4
 	golang.org/x/sys v0.45.0
-	golang.org/x/text v0.37.0
+	golang.org/x/text v0.39.0
 	modernc.org/sqlite v1.50.1
 )
 
